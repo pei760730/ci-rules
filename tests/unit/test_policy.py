@@ -73,39 +73,25 @@ class Selection(unittest.TestCase):
                 self.assertIsNone(policy.check_selection(self.request, response)[0])
 
 
-class History(unittest.TestCase):
-    def test_malformed_facts_are_dropped(self):
-        units = {"a": {}, "b": {}}
-        for fact in (None, {}, {"seconds": "1", "passed": True}, {"seconds": -1, "passed": True},
-                     {"seconds": float("inf"), "passed": True}, {"seconds": True, "passed": True},
-                     {"seconds": 1, "passed": 1}):
-            self.assertEqual(policy.clean_history({"schema": 1, "units": {"a": fact}}, units), {})
-        for data in (None, [], {"schema": 2, "units": {}}, {"schema": 1, "units": []}):
-            self.assertEqual(policy.clean_history(data, units), {})
-        self.assertEqual(
-            policy.clean_history({"schema": 1, "units": {"gone": {"seconds": 1, "passed": False}}}, units), {}
-        )
-
-    def test_history_never_removes_a_unit(self):
+class Schedule(unittest.TestCase):
+    def test_groups_hold_exactly_what_was_chosen(self):
         rng = random.Random(1)
         for _ in range(500):
             units = {f"u{i}": {"kind": rng.choice(["small", "long"])} for i in range(rng.randint(1, 12))}
-            chosen = {n for n in units if rng.random() < 0.6}
-            history = {
-                n: {"seconds": rng.choice([0.0, 1.0, 500.0]), "passed": rng.random() < 0.7}
-                for n in units if rng.random() < 0.7
-            }
-            groups = policy.schedule(units, chosen, history, rng.randint(1, 5))
+            chosen = {n for n in units if rng.random() < 0.8}
+            limit = rng.randint(1, 5)
+            groups = policy.schedule(units, chosen, limit)
             placed = [n for g in groups for n in g]
-            self.assertEqual(len(placed), len(set(placed)))
-            self.assertLessEqual(chosen, set(placed))
-            self.assertLessEqual(set(placed) - chosen, {n for n, f in history.items() if not f["passed"]})
+            self.assertEqual(sorted(placed), sorted(chosen))
+            self.assertEqual(len(groups), min(limit, len(chosen)))
             self.assertTrue(all(groups))
+            shuffled = dict(sorted(units.items(), key=lambda _: rng.random()))
+            self.assertEqual(policy.schedule(shuffled, chosen, limit), groups)
 
-    def test_previous_failure_runs_first(self):
-        units = {n: {"kind": "small"} for n in "abc"}
-        history = {"c": {"seconds": 99.0, "passed": False}, "a": {"seconds": 1.0, "passed": True}}
-        self.assertEqual(policy.schedule(units, set("abc"), history, 1)[0][0], "c")
+    def test_three_units_keep_three_groups(self):
+        for kinds in (["small"] * 3, ["long"] * 3, ["small", "long", "small"]):
+            units = {name: {"kind": kind} for name, kind in zip("cab", kinds, strict=True)}
+            self.assertEqual(sorted(policy.schedule(units, set(units), 3)), [["a"], ["b"], ["c"]])
 
 
 class Manifest(unittest.TestCase):

@@ -40,19 +40,14 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("${{", line)
                 self.assertNotIn(line, ("|", ">", "|-", ">-"))
 
-    def test_token_only_reaches_plan_steps(self):
+    def test_contents_read_is_the_only_permission_and_no_token_is_passed(self):
         jobs = split_jobs()
-        for name, count in (("plan", 1), ("tests", 0), ("gate", 0)):
-            self.assertEqual(jobs[name].count("github.token"), count)
-        # Jobs that can run test code may read the contents and nothing else.
-        for name in ("tests", "gate"):
-            self.assertIn("    permissions:\n      contents: read\n    s", jobs[name])
-            self.assertNotIn("actions: read", jobs[name])
-        for step in re.split(r"(?m)^      - ", SHARED):
-            if "github.token" in step:
-                self.assertEqual(re.findall(r"run: (.*)", step), [
-                    "/usr/bin/python3 -I shared/rules/cli.py plan caller shared"
-                ])
+        for name in ("plan", "tests", "gate"):
+            self.assertRegex(jobs[name], r"    permissions:\n      contents: read\n    [a-z]")
+        for path in WORKFLOWS:
+            text = path.read_text()
+            self.assertNotIn("github.token", text)
+            self.assertEqual(set(re.findall(r"(?m)^ +([a-z-]+): (?:read|write)\b", text)), {"contents"})
 
     def test_drafts_are_skipped_and_gate_always_reports(self):
         self.assertEqual(SHARED.count("github.event.pull_request.draft != true"), 2)
@@ -80,11 +75,8 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(single), 4)
         self.assertIn("run: /usr/bin/python3 -I shared/rules/cli.py single caller shared", single[-1])
         self.assertFalse([step for step in single if "artifact" in step or "cli.py gate" in step])
-        self.assertTrue([step for step in grouped if "cli.py gate results history" in step])
-        # History hangs on an output that only the grouped gate step can set.
-        for step in steps:
-            if "upload-artifact" in step:
-                self.assertRegex(step, r"if: .*steps\.gate\.outputs\.")
+        self.assertTrue([step for step in grouped if "cli.py gate results" in step])
+        self.assertNotIn("upload-artifact", split_jobs()["gate"])
 
     def test_only_standard_runners(self):
         for path in WORKFLOWS:

@@ -38,8 +38,7 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
-      contents: read # read the calling repository
-      actions: read # read scheduling history of the calling repository
+      contents: read
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
       groups: ${{ steps.plan.outputs.groups }}
@@ -59,7 +58,6 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
-          TEST_RULES_TOKEN: ${{ github.token }}
           TEST_RULES_MAX_GROUPS: ${{ inputs.max-groups }}
           TEST_RULES_PYTHON_VERSION: ${{ inputs.python-version }}
           TEST_RULES_NODE_VERSION: ${{ inputs.node-version }}
@@ -161,19 +159,9 @@ jobs:
           path: results
           merge-multiple: true
 
-      - id: gate
-        if: inputs.max-groups != 1
+      - if: inputs.max-groups != 1
         env:
           TEST_RULES_PLAN: ${{ needs.plan.outputs.plan }}
           TEST_RULES_PLAN_RESULT: ${{ needs.plan.result }}
           TEST_RULES_TESTS_RESULT: ${{ needs.tests.result }}
-        run: /usr/bin/python3 -I shared/rules/cli.py gate results history
-      - if: always() && steps.gate.outputs.key != ''
-        continue-on-error: true # history is only a scheduling hint
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-rules-history-${{ steps.gate.outputs.key }}
-          path: history/history.json
-          if-no-files-found: ignore
-          overwrite: true
-          retention-days: 14
+        run: /usr/bin/python3 -I shared/rules/cli.py gate results

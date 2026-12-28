@@ -13,14 +13,12 @@ jobs:
   test-rules:
     permissions:
       contents: read
-      actions: read
     uses: ./.github/workflows/test-rules.yml
 
   # The same suite through the grouped layout, so both layouts are exercised before a release.
   test-rules-grouped:
     permissions:
       contents: read
-      actions: read
     uses: ./.github/workflows/test-rules.yml
     with:
       max-groups: 2
