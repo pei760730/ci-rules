@@ -11,16 +11,16 @@ Reusable CI workflows and generic test orchestration rules.
 | Draft PR | 不跑 |
 | PR → `main` | 全部測試 |
 | PR → `next` | v1 全部測試（尚無 selector，見下方） |
-| push 到 `main`／`next`（合併後） | 內容相同且查得到可信的完整成功證據才省略，否則全部 |
+| push 到 `main`／`next`（合併後） | 單一 job 一律全部；分組時，內容相同且查得到可信的完整成功證據才省略，否則全部 |
 | 其他事件或其他 base | 全部測試 |
 | `pull_request_target`、`workflow_run` 等特權觸發 | 拒絕執行 |
 
 - 同一 PR 的新推送會取消舊的執行；其他事件互不取消。
-- 完整模式沒有任何篩選輸入，gate 會再核對一次「跑過的＝全部」。
+- 完整模式沒有任何篩選輸入，並會核對「跑過的＝全部」。
 - 只有每個項目都明確回報 `passed` 才算通過。略過、取消、缺結果、零測試都不算。
 - 測試檔由 git 追蹤的檔案依樣式展開，同樣內容必得同樣結果。新增的測試檔會自動納入；若沒有任何項目涵蓋它，直接失敗並列出檔名。
 - 相對於 base，既有項目不可移除、不可由 `small` 改成 `long`、不可拿掉報告、不可放寬略過數，樣式也不可縮小。
-- 歷史紀錄只存在呼叫端 repo 的 artifact，只能用來排序、分組，或把上次失敗的項目加回來。
+- 歷史紀錄只在分組時使用，只存在呼叫端 repo 的 artifact，只能用來排序、分組，或把上次失敗的項目加回來。
 
 ## 使用方式
 
@@ -34,19 +34,21 @@ PR 若從 `next` 改指向 `main`，需要新推送或重開 PR 才會產生 `ga
 
 ### Workflow 介面
 
-呼叫端只需給 `contents: read` 與 `actions: read`，不接受 secrets。
+呼叫端需給 `contents: read` 與 `actions: read`，不接受 secrets。`actions: read` 只有分組時的判斷 job 會拿到；會執行測試的 job，包括單一 job，只有 `contents: read`。單一 job 用不到它，但同一份 workflow 內宣告了，呼叫端仍需列出。
 
 | 輸入 | 預設 | 說明 |
 | --- | --- | --- |
 | `max-groups` | `1` | `1` 用單一 job；`2`–`20` 是平行測試 job 上限 |
-| `timeout-minutes` | `30` | 每個測試 job 的時限（單一 job 時含判斷與核對） |
+| `timeout-minutes` | `30` | 每個測試 job 的時限 |
 | `python-version`／`node-version` | 空 | 留空就用 runner 內建版本 |
 
 | 情況 | `max-groups: 1` | 分組（實際 N 組） |
 | --- | --- | --- |
 | 要跑測試 | 1 個 job | N + 2 個 job（判斷、N 組測試、核對） |
-| 合併後內容相同且有證據 | 1 個 job | 1 個 job |
+| 合併後內容相同且有證據 | 1 個 job（照樣全部重測） | 1 個 job（只比對） |
 | Draft | 0 | 0 |
+
+單一 job 就是一般的全套測試：只看測試程序的結束碼，不產生證據，也不省略重測，因為測試與判定在同一台機器上。需要省略重測就用分組，判定會在沒有跑過測試的獨立 job 進行。
 
 測試跑在 `ubuntu-24.04`；分組時的判斷與核對跑在 `ubuntu-slim`。
 
@@ -96,7 +98,7 @@ v1 不收錄 selector，PR → `next` 一律全跑（`selector_unavailable`）�
 
 `status` 為 `A`、`M` 或 `D`，改名會拆成 `D` 與 `A`。`accounted_files` 列出 selector 確定理解其影響的檔案，必須與變更檔案完全相同，否則全跑。回覆多欄位、少欄位、雜湊不符、出現未知 id、`decision` 不是 `select`、逾時或失敗，也都全跑。Manifest 或 `.github/` 有變更時不會詢問 selector。
 
-## 省略重測的證據
+## 省略重測的證據（僅分組）
 
 證據是同 repo PR 執行中 gate job 的步驟名稱與結論，由 GitHub 平台記錄，不是測試能寫入的檔案。下列條件須全部成立：
 
@@ -106,7 +108,7 @@ v1 不收錄 selector，PR → `next` 一律全跑（`selector_unavailable`）�
 
 查不到、權限不足或格式不符，一律重測。
 
-能推送呼叫端 repo 分支的人屬於信任範圍：他們可以改寫 workflow，這套規則無法防止。單一 job 時，測試與核對在同一台機器上，也適用這個前提；fork 的執行永遠不會被當成證據。整份 workflow 被刪除時，也只能靠分支保護擋下。
+能推送呼叫端 repo 分支的人屬於信任範圍：他們可以改寫 workflow，這套規則無法防止。fork 的執行永遠不會被當成證據。整份 workflow 被刪除時，也只能靠分支保護擋下。
 
 ## 版本
 

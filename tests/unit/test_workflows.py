@@ -43,9 +43,12 @@ class Workflows(unittest.TestCase):
 
     def test_token_only_reaches_plan_steps(self):
         jobs = split_jobs()
-        for name, count in (("plan", 1), ("tests", 0), ("gate", 1)):
+        for name, count in (("plan", 1), ("tests", 0), ("gate", 0)):
             self.assertEqual(jobs[name].count("github.token"), count)
-        self.assertNotIn("actions: read", jobs["tests"])
+        # Jobs that can run test code may read the contents and nothing else.
+        for name in ("tests", "gate"):
+            self.assertIn("    permissions:\n      contents: read\n    s", jobs[name])
+            self.assertNotIn("actions: read", jobs[name])
         for step in re.split(r"(?m)^      - ", SHARED):
             if "github.token" in step:
                 self.assertEqual(re.findall(r"run: (.*)", step), [
@@ -70,6 +73,19 @@ class Workflows(unittest.TestCase):
         self.assertIn("default: 1\n", SHARED)
         # The verdict job may only disappear after a finished plan proved identical content.
         self.assertRegex(jobs["gate"], r"if: always\(\) && [^\n|]* && needs\.plan\.outputs\.mode != 'reuse'\n")
+
+    def test_single_job_neither_judges_files_nor_records_evidence(self):
+        steps = re.split(r"(?m)^      - ", split_jobs()["gate"])[1:]
+        single = [step for step in steps if "max-groups == 1" in step]
+        grouped = [step for step in steps if "max-groups != 1" in step]
+        self.assertEqual(len(single), 4)
+        self.assertIn("run: /usr/bin/python3 -I shared/rules/cli.py single caller shared", single[-1])
+        self.assertFalse([step for step in single if "artifact" in step or "cli.py gate" in step])
+        self.assertTrue([step for step in grouped if "cli.py gate results history" in step])
+        # History and evidence hang on outputs that only the grouped gate step can set.
+        for step in steps:
+            if "upload-artifact" in step or "full-evidence" in step:
+                self.assertRegex(step, r"if: .*steps\.gate\.outputs\.")
 
     def test_only_standard_runners(self):
         for path in WORKFLOWS:

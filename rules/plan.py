@@ -87,7 +87,10 @@ def select(repo, base, same_manifest, tree, units, selector):
 
 
 def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
+    """Without `api` (single job) the plan is always full and consults no earlier run."""
     intent, reason = policy.decide(event_name, event)
+    if api is None:
+        intent, reason = "full", "single_job"
     if commit_id(repo, "HEAD") != env["sha"]:
         raise RulesError("checked-out commit is not the commit of this event")
     tree = tree_id(repo)
@@ -137,7 +140,8 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
     if mode != "reuse":
         history = {}
         try:
-            for document in reversed(github_api.load_history(api, env["repository_id"], f"test-rules-history-{key}")):
+            documents = github_api.load_history(api, env["repository_id"], f"test-rules-history-{key}") if api else []
+            for document in reversed(documents):
                 history.update(policy.clean_history(document, units))
         except github_api.ApiError:
             history = {}

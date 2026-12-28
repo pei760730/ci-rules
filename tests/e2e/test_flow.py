@@ -102,17 +102,26 @@ class Flow(unittest.TestCase):
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
         return done, values
 
-    def plan(self, name, event, **env):
+    def on_event(self, command, name, event, **env):
         path = self.root / "event.json"
         path.write_text(json.dumps(event))
-        done, values = self.cli("plan", self.repo.path, self.shared.path, **{
+        self.last, values = self.cli(command, self.repo.path, self.shared.path, **{
             "GITHUB_EVENT_NAME": name, "GITHUB_EVENT_PATH": str(path), "GITHUB_REPOSITORY": "o/r",
             "GITHUB_REPOSITORY_ID": "1", "GITHUB_SHA": self.repo.git("rev-parse", "HEAD"),
-            "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/ci.yml@refs/x", "GITHUB_API_URL": self.github.url,
-            "TEST_RULES_TOKEN": "synthetic", "TEST_RULES_MAX_GROUPS": "2", **env,
+            "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/ci.yml@refs/x", **env,
         })
-        self.last = done
+        return self.last, values
+
+    def plan(self, name, event, **env):
+        done, values = self.on_event("plan", name, event, **{
+            "GITHUB_API_URL": self.github.url, "TEST_RULES_TOKEN": "synthetic", "TEST_RULES_MAX_GROUPS": "2", **env,
+        })
         return json.loads(values["plan"]) if done.returncode == 0 else None
+
+    def single(self, name, event):
+        """The single-job layout: no token, no API address. Returns (exit code, outputs, first line)."""
+        done, values = self.on_event("single", name, event)
+        return done.returncode, values, (done.stdout.splitlines() or [""])[0]
 
     def finish(self, plan, event="pull_request", tests=None):
         """Run every group and the gate like the workflow does; return (gate exit code, outputs)."""
@@ -231,16 +240,9 @@ class Flow(unittest.TestCase):
         (self.repo.path / "tests/generated").write_text("")
         self.assertEqual(self.plan("pull_request", event), before)
 
-    def test_single_group_holds_everything(self):
+    def test_evidence_is_shared_between_group_counts_but_history_is_not(self):
         event = self.repo.pull_request({"src/a.py": "2"})
-        plan = self.plan("pull_request", event, TEST_RULES_MAX_GROUPS="1")
-        self.assertEqual(len(plan["groups"]), 1)
-        self.assertEqual(self.finish(plan), (0, "true"))
-        self.assertEqual((self.outputs["tree"], self.outputs["digest"]), (plan["tree"], plan["digest"]))
-
-    def test_evidence_is_shared_between_layouts_but_history_is_not(self):
-        event = self.repo.pull_request({"src/a.py": "2"})
-        one, two = (self.plan("pull_request", event, TEST_RULES_MAX_GROUPS=n) for n in "12")
+        one, two = (self.plan("pull_request", event, TEST_RULES_MAX_GROUPS=n) for n in "23")
         self.assertEqual(one["digest"], two["digest"])
         self.assertNotEqual(one["key"], two["key"])
 
@@ -321,6 +323,35 @@ class Flow(unittest.TestCase):
         self.publish_history(plan, {"lb": {"seconds": 9, "passed": False}, "$(evil)": {"seconds": 1, "passed": False}})
         self.expect_full(self.plan("pull_request", event), "everything_selected")
 
+    # --- single job
+
+    def test_single_job_runs_everything_for_every_event(self):
+        for base in ("main", "next"):
+            code, outputs, line = self.single("pull_request", self.repo.pull_request({"src/a.py": "2"}, base))
+            self.assertEqual((code, outputs), (0, {}), self.last.stderr)
+            self.assertEqual(line, "mode=full reason=single_job units=4/4 groups=1")
+            self.assertEqual(self.last.stdout.count(": passed"), 4)
+        self.assertFalse((self.root / "results").exists())
+
+    def test_single_job_refuses_drafts(self):
+        event = self.repo.pull_request({"src/a.py": "2"})
+        event["pull_request"]["draft"] = True
+        self.assertEqual(self.single("pull_request", event)[0], 1)
+
+    def test_single_job_always_retests_after_a_merge(self):
+        self.publish_evidence(self.merged())
+        self.assertEqual(self.push()["mode"], "reuse")
+        code, _, line = self.single("push", {"ref": "refs/heads/main"})
+        self.assertEqual((code, line), (0, "mode=full reason=single_job units=4/4 groups=1"))
+
+    def test_single_job_fails_with_any_failing_or_unclaimed_test(self):
+        units = [unit("bad", command=["false"]), *UNITS]
+        self.assertEqual(self.single("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*units)}))[0], 1)
+        self.assertEqual(self.last.stdout.count(": passed"), 4)
+        event = self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, inventory=["tests/*", "src/*"])})
+        self.assertEqual(self.single("pull_request", event)[0], 1)
+        self.assertIn("not run by any unit", self.last.stderr)
+
     # --- results
 
     def test_failure_blocks_and_is_recorded(self):
@@ -346,6 +377,6 @@ class Flow(unittest.TestCase):
 
     def test_invalid_inputs_are_refused(self):
         event = self.repo.pull_request({"src/a.py": "2"})
-        for env in ({"TEST_RULES_MAX_GROUPS": "0"}, {"TEST_RULES_MAX_GROUPS": "21"}, {"TEST_RULES_MAX_GROUPS": "x"},
+        for env in ({"TEST_RULES_MAX_GROUPS": "0"}, {"TEST_RULES_MAX_GROUPS": "1"}, {"TEST_RULES_MAX_GROUPS": "21"}, {"TEST_RULES_MAX_GROUPS": "x"},
                     {"TEST_RULES_PYTHON_VERSION": "3.12; id"}, {"TEST_RULES_NODE_VERSION": "lts/*"}):
             self.assertIsNone(self.plan("pull_request", event, **env))

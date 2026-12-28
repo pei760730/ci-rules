@@ -14,5 +14,5 @@ jobs:
   test-rules:
     permissions:
       contents: read
-      actions: read
+      actions: read # only the planning job of grouped runs receives this
     uses: pei760730/ci-rules/.github/workflows/test-rules.yml@v1

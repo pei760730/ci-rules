@@ -1,4 +1,4 @@
-"""Entry points used by test-rules.yml: plan, run, gate. Inputs arrive only as environment data."""
+"""Entry points used by test-rules.yml: single, plan, run, gate. Inputs arrive only as environment data."""
 import os
 import sys
 from pathlib import Path
@@ -9,7 +9,7 @@ import gate  # noqa: E402
 import github_api  # noqa: E402
 import plan  # noqa: E402
 import runner  # noqa: E402
-from common import VERSION_RE, RulesError, canonical, parse_json  # noqa: E402
+from common import VERSION_RE, RulesError, canonical, digest, parse_json  # noqa: E402
 
 
 def _append(variable, text):
@@ -39,32 +39,47 @@ def _workflow_path(repository):
     return reference[len(prefix):]
 
 
-def plan_command(repo, rules_repo):
-    repository = os.environ["GITHUB_REPOSITORY"]
-    max_groups = os.environ.get("TEST_RULES_MAX_GROUPS", "")
-    if not (max_groups.isascii() and max_groups.isdigit() and 1 <= int(max_groups) <= 20):
-        raise RulesError("max-groups must be 1..20")
+def _build(repo, rules_repo, max_groups, api):
     with open(os.environ["GITHUB_EVENT_PATH"], "rb") as handle:
         event = parse_json(handle.read())
     env = {
         "sha": os.environ["GITHUB_SHA"],
         "repository_id": int(os.environ["GITHUB_REPOSITORY_ID"]),
-        "workflow_path": _workflow_path(repository),
+        "workflow_path": _workflow_path(os.environ["GITHUB_REPOSITORY"]),
         "python_version": _version("TEST_RULES_PYTHON_VERSION"),
         "node_version": _version("TEST_RULES_NODE_VERSION"),
-        "max_groups": int(max_groups),
+        "max_groups": max_groups,
     }
-    api = github_api.Api(os.environ["GITHUB_API_URL"], repository, os.environ["TEST_RULES_TOKEN"])
     result = plan.build(repo, rules_repo, os.environ["GITHUB_EVENT_NAME"], event, env, api)
+    count = sum(len(group) for group in result["groups"])
+    line = f"mode={result['mode']} reason={result['reason']} units={count}/{result['total']} groups={len(result['groups'])}"
+    print(line, flush=True)
+    _append("GITHUB_STEP_SUMMARY", f"`{line}`\n")
+    return result
+
+
+def plan_command(repo, rules_repo):
+    max_groups = os.environ.get("TEST_RULES_MAX_GROUPS", "")
+    if not (max_groups.isascii() and max_groups.isdigit() and 2 <= int(max_groups) <= 20):
+        raise RulesError("max-groups must be 1, or 2..20 for grouped runs")
+    api = github_api.Api(
+        os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["TEST_RULES_TOKEN"]
+    )
+    result = _build(repo, rules_repo, int(max_groups), api)
     _outputs(
         plan=canonical(result), mode=result["mode"], tree=result["tree"], digest=result["digest"], key=result["key"],
         groups=canonical(list(range(len(result["groups"])))),
     )
-    count = sum(len(group) for group in result["groups"])
-    line = f"mode={result['mode']} reason={result['reason']} units={count}/{result['total']} groups={len(result['groups'])}"
-    print(line)
-    _append("GITHUB_STEP_SUMMARY", f"`{line}`\n")
     return 0
+
+
+def single_command(repo, rules_repo):
+    """Plan and run everything in this process. The exit code is the whole result: no files, no evidence."""
+    data = _build(repo, rules_repo, 1, None)
+    results = runner.run_group(repo, data, 0)["units"]
+    if data["mode"] != "full" or digest(sorted(unit["id"] for unit in results)) != data["inventory"]:
+        raise RulesError("internal: the single job must run every unit")
+    return 0 if all(unit["status"] == "passed" for unit in results) else 1
 
 
 def run_command(repo, output):
@@ -91,12 +106,12 @@ def gate_command(results, history):
     return 0 if verdict["ok"] else 1
 
 
-COMMANDS = {"plan": plan_command, "run": run_command, "gate": gate_command}
+COMMANDS = {"single": single_command, "plan": plan_command, "run": run_command, "gate": gate_command}
 
 
 def main(argv):
     if len(argv) != 3 or argv[0] not in COMMANDS:
-        print("usage: cli.py plan REPO RULES_REPO | run REPO OUTPUT_DIR | gate RESULTS_DIR HISTORY_DIR", file=sys.stderr)
+        print("usage: cli.py single|plan REPO RULES_REPO | run REPO OUTPUT_DIR | gate RESULTS_DIR HISTORY_DIR", file=sys.stderr)
         return 2
     try:
         return COMMANDS[argv[0]](argv[1], argv[2])
