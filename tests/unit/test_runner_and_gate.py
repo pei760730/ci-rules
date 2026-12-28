@@ -84,7 +84,7 @@ class Gate(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.plan = {
-            "schema": 1, "mode": "full", "event": "pull_request", "tree": "t", "digest": "d", "reuse_run": None,
+            "schema": 1, "mode": "full", "event": "pull_request", "tree": "t", "digest": "d",
             "total": 2, "inventory": digest(["a", "b"]), "key": "k", "groups": [["a"], ["b"]],
         }
 
@@ -95,55 +95,53 @@ class Gate(unittest.TestCase):
 
     def verdict(self, plan=None, plan_result="success", tests="success"):
         value = gate.evaluate(json.dumps(plan or self.plan), plan_result, tests, self.root)
-        return value["ok"], value["complete"]
+        return value["ok"]
 
     def test_full_pass(self):
         self.write(0, "a")
         self.write(1, "b")
-        self.assertEqual(self.verdict(), (True, True))
+        self.assertEqual(self.verdict(), True)
 
     def test_skip_is_never_a_pass(self):
         self.write(0, "a")
         self.write(1, "b")
         for tests in ("skipped", "cancelled", "failure", ""):
-            self.assertEqual(self.verdict(tests=tests), (False, False))
+            self.assertEqual(self.verdict(tests=tests), False)
         for plan_result in ("skipped", "cancelled", "failure", ""):
-            self.assertEqual(self.verdict(plan_result=plan_result), (False, False))
+            self.assertEqual(self.verdict(plan_result=plan_result), False)
 
     def test_missing_wrong_or_failed_results(self):
         self.write(0, "a")
-        self.assertEqual(self.verdict(), (False, False))
+        self.assertEqual(self.verdict(), False)
         for args in ({"name": "a"}, {"name": "b", "status": "failed"}, {"name": "b", "status": "skipped"},
                      {"name": "b", "digest": "old"}, {"name": "b", "tree": "old"}, {"name": "b", "group": 0},
                      {"name": "b", "units": []}):
             with self.subTest(args=args):
                 self.write(1, **args)
-                self.assertEqual(self.verdict(), (False, False))
+                self.assertEqual(self.verdict(), False)
 
-    def test_allowed_skips_or_no_report_pass_without_evidence(self):
+    def test_allowed_skips_or_no_report_can_pass(self):
         self.write(0, "a")
         self.write(1, "b", skipped=1)
-        self.assertEqual(self.verdict(), (True, False))
+        self.assertEqual(self.verdict(), True)
         self.write(1, "b", tests=None, skipped=None)
-        self.assertEqual(self.verdict(), (True, False))
+        self.assertEqual(self.verdict(), True)
 
     def test_full_mode_cannot_be_filtered(self):
         self.write(0, "a")
-        self.assertEqual(self.verdict({**self.plan, "groups": [["a"]]}), (False, False))
-        self.assertEqual(self.verdict({**self.plan, "mode": "selected", "groups": [["a"]]}), (True, False))
-        self.assertEqual(self.verdict({**self.plan, "mode": "selected", "groups": []}), (False, False))
+        self.assertEqual(self.verdict({**self.plan, "groups": [["a"]]}), False)
+        self.assertEqual(self.verdict({**self.plan, "mode": "selected", "groups": [["a"]]}), True)
+        self.assertEqual(self.verdict({**self.plan, "mode": "selected", "groups": []}), False)
 
     def test_full_mode_cannot_swap_a_unit(self):
         self.write(0, "a")
         self.write(1, "z")
-        self.assertEqual(self.verdict({**self.plan, "groups": [["a"], ["z"]]}), (False, False))
+        self.assertEqual(self.verdict({**self.plan, "groups": [["a"], ["z"]]}), False)
 
-    def test_reuse(self):
-        plan = {**self.plan, "mode": "reuse", "groups": [], "reuse_run": 5, "event": "push"}
-        self.assertEqual(self.verdict(plan, tests="skipped"), (True, False))
-        self.assertEqual(self.verdict(plan, tests="failure"), (False, False))
-        for change in ({"reuse_run": None}, {"event": "pull_request"}, {"groups": [["a"]]}):
-            self.assertEqual(self.verdict({**plan, **change}, tests="skipped"), (False, False))
+    def test_skipped_tests_never_pass_whatever_the_plan_says(self):
+        for change in ({"mode": "reuse"}, {"mode": "reuse", "groups": []}, {"groups": []}):
+            for event in ("push", "pull_request"):
+                self.assertFalse(self.verdict({**self.plan, **change, "event": event}, tests="skipped"))
 
     def test_unusable_plans(self):
         for text in ("", "{}", "[]", "null", json.dumps({**self.plan, "mode": "none"}),

@@ -67,14 +67,13 @@ def plan_command(repo, rules_repo):
     )
     result = _build(repo, rules_repo, int(max_groups), api)
     _outputs(
-        plan=canonical(result), mode=result["mode"], tree=result["tree"], digest=result["digest"], key=result["key"],
-        groups=canonical(list(range(len(result["groups"])))),
+        plan=canonical(result), key=result["key"], groups=canonical(list(range(len(result["groups"])))),
     )
     return 0
 
 
 def single_command(repo, rules_repo):
-    """Plan and run everything in this process. The exit code is the whole result: no files, no evidence."""
+    """Plan and run everything in this process. The exit code is the whole result: no files."""
     data = _build(repo, rules_repo, 1, None)
     results = runner.run_group(repo, data, 0)["units"]
     if data["mode"] != "full" or digest(sorted(unit["id"] for unit in results)) != data["inventory"]:
@@ -101,8 +100,7 @@ def gate_command(results, history):
         (Path(history) / "history.json").write_text(canonical(verdict["history"]), encoding="utf-8")
     for message in verdict["messages"]:
         print(message)
-    evidence = verdict["complete"] and os.environ["GITHUB_EVENT_NAME"] == "pull_request"
-    _outputs(complete="true" if evidence else "false", tree=verdict["tree"], digest=verdict["digest"], key=verdict["key"])
+    _outputs(key=verdict["key"])
     return 0 if verdict["ok"] else 1
 
 

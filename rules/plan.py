@@ -119,44 +119,35 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
 
     identity = {key: env[key] for key in ("workflow_path", "python_version", "node_version")}
     key = digest({**identity, "max_groups": env["max_groups"]})[:12]
-    proof = digest({**identity, "rules_tree": tree_id(rules_repo), "schema": SCHEMA})
+    # Ties result files to these rules and settings; the content is checked through `tree`.
+    binding = digest({**identity, "rules_tree": tree_id(rules_repo), "schema": SCHEMA})
 
-    mode, chosen, reuse = "full", set(units), None
-    if intent == "push":
-        try:
-            reuse = github_api.find_evidence(api, env["repository_id"], env["workflow_path"], tree, proof)
-            reason = "same_content_fully_tested" if reuse else "no_evidence"
-        except github_api.ApiError:
-            reason = "evidence_unavailable"
-        if reuse:
-            mode, chosen = "reuse", set()
-    elif intent == "select":
+    mode, chosen = "full", set(units)
+    if intent == "select":
         selected, reason = select(repo, base, base_raw == raw, tree, units, selector)
         if selected is not None:
             mode = "selected"
             chosen = {name for name, unit in units.items() if unit["kind"] == "small"} | selected
 
-    groups = []
-    if mode != "reuse":
+    history = {}
+    try:
+        documents = github_api.load_history(api, env["repository_id"], f"test-rules-history-{key}") if api else []
+        for document in reversed(documents):
+            history.update(policy.clean_history(document, units))
+    except github_api.ApiError:
         history = {}
-        try:
-            documents = github_api.load_history(api, env["repository_id"], f"test-rules-history-{key}") if api else []
-            for document in reversed(documents):
-                history.update(policy.clean_history(document, units))
-        except github_api.ApiError:
-            history = {}
-        groups = policy.schedule(units, chosen, history, env["max_groups"])
-        if not groups:
-            # Nothing small and nothing selected: an empty run proves nothing, so run everything.
-            mode, reason = "full", "empty_selection"
-            groups = policy.schedule(units, set(units), history, env["max_groups"])
-        elif mode == "selected" and sum(map(len, groups)) == len(units):
-            mode, reason = "full", "everything_selected"
+    groups = policy.schedule(units, chosen, history, env["max_groups"])
+    if not groups:
+        # Nothing small and nothing selected: an empty run proves nothing, so run everything.
+        mode, reason = "full", "empty_selection"
+        groups = policy.schedule(units, set(units), history, env["max_groups"])
+    elif mode == "selected" and sum(map(len, groups)) == len(units):
+        mode, reason = "full", "everything_selected"
 
     plan = {
         "schema": SCHEMA, "mode": mode, "reason": reason, "event": event_name, "tree": tree, "key": key,
-        "digest": proof,
-        "total": len(units), "inventory": digest(sorted(units)), "groups": groups, "reuse_run": reuse,
+        "digest": binding,
+        "total": len(units), "inventory": digest(sorted(units)), "groups": groups,
     }
     if len(canonical(plan)) > MAX_PLAN_BYTES:
         raise RulesError("plan is too large; use fewer or shorter unit ids")

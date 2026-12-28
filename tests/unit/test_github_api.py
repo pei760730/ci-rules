@@ -1,4 +1,3 @@
-import datetime
 import io
 import json
 import unittest
@@ -8,10 +7,6 @@ import zipfile
 from tests import support  # noqa: F401
 
 import github_api
-
-NOW = datetime.datetime(2030, 1, 10, tzinfo=datetime.timezone.utc)
-TREE, PROOF = "a" * 40, "b" * 64
-
 
 class FakeApi:
     def __init__(self, answers, blobs=None):
@@ -28,54 +23,6 @@ class FakeApi:
         if isinstance(blob, Exception):
             raise blob
         return blob
-
-
-def run(**changes):
-    return {
-        "id": 5, "event": "pull_request", "status": "completed", "conclusion": "success",
-        "path": ".github/workflows/ci.yml", "repository": {"id": 1}, "head_repository": {"id": 1},
-        "created_at": "2030-01-09T00:00:00Z", **changes,
-    }
-
-
-def jobs(name="ci / gate-main", conclusion="success", step="success", tree=TREE, proof=PROOF):
-    steps = [{"name": github_api.evidence_step_name(tree, proof), "conclusion": step}]
-    return {"total_count": 1, "jobs": [{"name": name, "conclusion": conclusion, "steps": steps}]}
-
-
-class Evidence(unittest.TestCase):
-    def find(self, a_run=None, a_jobs=None):
-        api = FakeApi({
-            "/actions/workflows/ci.yml/runs": {"workflow_runs": [a_run or run()]},
-            "/actions/runs/5/jobs": a_jobs or jobs(),
-        })
-        return github_api.find_evidence(api, 1, ".github/workflows/ci.yml", TREE, PROOF, NOW)
-
-    def test_accepts_exact_proof(self):
-        self.assertEqual(self.find(), 5)
-
-    def test_rejects_untrusted_or_incomplete_runs(self):
-        for changes in (
-            {"event": "push"}, {"event": "pull_request_target"}, {"status": "in_progress"}, {"conclusion": "failure"},
-            {"conclusion": "skipped"}, {"path": ".github/workflows/other.yml"}, {"head_repository": {"id": 2}},
-            {"created_at": "2029-12-01T00:00:00Z"}, {"created_at": "2031-01-01T00:00:00Z"},
-        ):
-            with self.subTest(changes=changes):
-                self.assertIsNone(self.find(run(**changes)))
-
-    def test_rejects_wrong_proof(self):
-        for a_jobs in (
-            jobs(name="ci / tests (0)"), jobs(name="xgate-main"), jobs(conclusion="failure"), jobs(step="skipped"),
-            jobs(tree="c" * 40), jobs(proof="c" * 64), {**jobs(), "total_count": 101},
-        ):
-            self.assertIsNone(self.find(None, a_jobs))
-
-    def test_missing_data_is_an_error_not_a_pass(self):
-        for broken in (run(head_repository=None), run(path=None), {"id": 5}, run(created_at="x")):
-            with self.assertRaises(github_api.ApiError):
-                self.find(broken)
-        with self.assertRaises(github_api.ApiError):
-            github_api.find_evidence(FakeApi({}), 1, ".github/workflows/ci.yml", TREE, PROOF, NOW)
 
 
 def archive(name="history.json", content=b'{"schema":1,"units":{}}', extra=False):

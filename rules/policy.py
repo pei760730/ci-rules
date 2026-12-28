@@ -11,10 +11,10 @@ DEFAULT_SECONDS = {"small": 10.0, "long": 120.0}
 
 
 def decide(event_name, event):
-    """Return (intent, reason); intent is full, select or push.
+    """Return (intent, reason); intent is full or select.
 
-    `select` and `push` are only permissions to try something cheaper. Whatever
-    goes wrong afterwards falls back to full.
+    `select` is only a permission to try something cheaper. Whatever goes wrong
+    afterwards falls back to full.
     """
     if event_name in PRIVILEGED_EVENTS:
         raise RulesError(f"refusing privileged trigger {event_name}")
@@ -26,8 +26,8 @@ def decide(event_name, event):
         if base == SELECT_BRANCH and event["repository"].get("default_branch") != SELECT_BRANCH:
             return "select", "pr_to_next"
         return "full", "pr_to_main" if base == FULL_BRANCH else "unknown_base"
-    if event_name == "push" and event.get("ref") in {f"refs/heads/{FULL_BRANCH}", f"refs/heads/{SELECT_BRANCH}"}:
-        return "push", "branch_push"
+    if event_name == "push":
+        return "full", "push"  # Merged content is always retested; no earlier result is accepted instead.
     return "full", "other_event"
 
 

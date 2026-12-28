@@ -4,7 +4,6 @@ import unittest
 
 from tests.support import ROOT
 
-import github_api
 import manifest
 
 WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml")) + [ROOT / "examples/ci.yml"]
@@ -68,13 +67,13 @@ class Workflows(unittest.TestCase):
         jobs = split_jobs()
         self.assertEqual(list(jobs), ["plan", "tests", "gate"])
         self.assertIn("if: inputs.max-groups != 1 && ", jobs["plan"])
-        # A skipped plan skips tests: `if` without a status function implies success().
-        self.assertRegex(jobs["tests"], r"needs: plan\n    if: needs\.plan\.outputs\.mode != 'reuse'\n")
+        # Without its own `if`, tests runs exactly when plan succeeded.
+        self.assertNotRegex(jobs["tests"], r"(?m)^    if:")
         self.assertIn("default: 1\n", SHARED)
-        # The verdict job may only disappear after a finished plan proved identical content.
-        self.assertRegex(jobs["gate"], r"if: always\(\) && [^\n|]* && needs\.plan\.outputs\.mode != 'reuse'\n")
+        # Only a draft makes the final job disappear.
+        self.assertRegex(jobs["gate"], r"(?m)^    if: always\(\) && github\.event\.pull_request\.draft != true$")
 
-    def test_single_job_neither_judges_files_nor_records_evidence(self):
+    def test_single_job_neither_judges_nor_leaves_files(self):
         steps = re.split(r"(?m)^      - ", split_jobs()["gate"])[1:]
         single = [step for step in steps if "max-groups == 1" in step]
         grouped = [step for step in steps if "max-groups != 1" in step]
@@ -82,9 +81,9 @@ class Workflows(unittest.TestCase):
         self.assertIn("run: /usr/bin/python3 -I shared/rules/cli.py single caller shared", single[-1])
         self.assertFalse([step for step in single if "artifact" in step or "cli.py gate" in step])
         self.assertTrue([step for step in grouped if "cli.py gate results history" in step])
-        # History and evidence hang on outputs that only the grouped gate step can set.
+        # History hangs on an output that only the grouped gate step can set.
         for step in steps:
-            if "upload-artifact" in step or "full-evidence" in step:
+            if "upload-artifact" in step:
                 self.assertRegex(step, r"if: .*steps\.gate\.outputs\.")
 
     def test_only_standard_runners(self):
@@ -100,12 +99,6 @@ class Workflows(unittest.TestCase):
             re.findall(r"(?m)^      ([a-z-]+):$", inputs),
             ["max-groups", "timeout-minutes", "python-version", "node-version"],
         )
-
-    def test_evidence_name_matches_the_reader(self):
-        expected = github_api.evidence_step_name(
-            "${{ steps.gate.outputs.tree }}", "${{ steps.gate.outputs.digest }}"
-        )
-        self.assertIn(f"- name: {expected}\n        if: steps.gate.outputs.complete == 'true'", SHARED)
 
     def test_callers_listen_for_ready_for_review(self):
         for path in WORKFLOWS:

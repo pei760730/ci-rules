@@ -1,8 +1,6 @@
-"""Read-only lookups in the calling repository: prior full runs and scheduling history."""
-import datetime
+"""Read-only lookup of scheduling history in the calling repository."""
 import io
 import json
-import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,9 +11,6 @@ from common import parse_json
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_HISTORY_BYTES = 1024 * 1024
-MAX_RUNS = 30
-MAX_AGE_DAYS = 7
-GATE_RE = re.compile(r"(?:.* / )?gate-(?:main|next)")
 
 
 class ApiError(Exception):
@@ -87,52 +82,6 @@ class Api:
         if again:
             raise ApiError("too many redirects")
         return body
-
-
-def evidence_step_name(tree, digest):
-    # Must stay identical to the step name in .github/workflows/test-rules.yml.
-    return f"full-evidence tree={tree} digest={digest}"
-
-
-def _is_own_run(run, repository_id):
-    return run["repository"]["id"] == repository_id and run["head_repository"]["id"] == repository_id
-
-
-def find_evidence(api, repository_id, workflow_path, tree, digest, now=None):
-    """Return the id of a finished PR run that fully tested exactly this content, else None.
-
-    The proof is a step name and conclusion recorded by the platform for a gate
-    job, not a file: test code cannot write it, and forks are ignored.
-    """
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    oldest = now - datetime.timedelta(days=MAX_AGE_DAYS)
-    wanted = evidence_step_name(tree, digest)
-    workflow_file = urllib.parse.quote(workflow_path.rsplit("/", 1)[-1], safe="")
-    try:
-        listing = api.json(
-            f"/actions/workflows/{workflow_file}/runs", event="pull_request", status="success", per_page=MAX_RUNS,
-            created=">=" + oldest.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        )
-        for run in listing["workflow_runs"][:MAX_RUNS]:
-            # Re-check every filter instead of trusting that the query was honoured.
-            created = datetime.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-            if not (
-                run["event"] == "pull_request" and run["status"] == "completed" and run["conclusion"] == "success"
-                and run["path"].split("@", 1)[0] == workflow_path and _is_own_run(run, repository_id)
-                and oldest <= created <= now
-            ):
-                continue
-            jobs = api.json(f"/actions/runs/{int(run['id'])}/jobs", filter="latest", per_page=100)
-            if jobs["total_count"] != len(jobs["jobs"]):
-                continue
-            for job in jobs["jobs"]:
-                if job["conclusion"] == "success" and GATE_RE.fullmatch(job["name"]) and any(
-                    step["name"] == wanted and step["conclusion"] == "success" for step in job["steps"]
-                ):
-                    return int(run["id"])
-    except (KeyError, TypeError, ValueError, AttributeError) as error:
-        raise ApiError("unexpected shape") from error
-    return None
 
 
 def _read_history_zip(raw):

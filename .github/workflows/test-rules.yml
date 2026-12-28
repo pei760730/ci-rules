@@ -5,7 +5,7 @@ on:
     inputs:
       max-groups:
         description: >-
-          1 runs the full suite in a single job and never skips a retest. 2..20 is the upper bound of parallel
+          1 runs the full suite in a single job. 2..20 is the upper bound of parallel
           test jobs, plus one planning and one verdict job on a small runner.
         type: number
         default: 1
@@ -39,10 +39,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # read the calling repository
-      actions: read # look up earlier runs and history of the calling repository
+      actions: read # read scheduling history of the calling repository
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
-      mode: ${{ steps.plan.outputs.mode }}
       groups: ${{ steps.plan.outputs.groups }}
       key: ${{ steps.plan.outputs.key }}
     steps:
@@ -68,7 +67,6 @@ jobs:
 
   tests:
     needs: plan
-    if: needs.plan.outputs.mode != 'reuse'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -118,8 +116,7 @@ jobs:
     name: gate-${{ github.base_ref || github.ref_name }}
     needs: [plan, tests]
     # always(): a skipped required check counts as success on GitHub, so this must run and fail instead.
-    # Only a finished plan that proved identical content, possible on push alone, needs no verdict job.
-    if: always() && github.event.pull_request.draft != true && needs.plan.outputs.mode != 'reuse'
+    if: always() && github.event.pull_request.draft != true
     runs-on: ${{ inputs.max-groups == 1 && 'ubuntu-24.04' || 'ubuntu-slim' }}
     timeout-minutes: ${{ inputs.max-groups == 1 && inputs.timeout-minutes || 10 }}
     permissions:
@@ -133,7 +130,7 @@ jobs:
           persist-credentials: false
 
       # Single job: an ordinary full test run. It passes or fails by its own exit code, holds no token,
-      # looks nothing up and records no evidence, so it can never spare a later retest.
+      # looks nothing up and leaves nothing behind.
       - if: inputs.max-groups == 1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,7 +177,3 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
-      # The recorded name and conclusion of this step are the only accepted proof of a full pass.
-      - name: full-evidence tree=${{ steps.gate.outputs.tree }} digest=${{ steps.gate.outputs.digest }}
-        if: steps.gate.outputs.complete == 'true'
-        run: echo "Recorded."

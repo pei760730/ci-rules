@@ -1,5 +1,4 @@
 """Plan, run and gate through the real command line, on synthetic repositories and a local fake API."""
-import datetime
 import http.server
 import io
 import json
@@ -14,8 +13,6 @@ import zipfile
 from pathlib import Path
 
 from tests.support import GIT_ENV, RULES, Repo, manifest_bytes, unit
-
-import github_api
 
 MANIFEST = ".github/test-rules.json"
 REPORT = "import sys;open(sys.argv[1],'w').write('<testsuite><testcase name=\"t\"/></testsuite>')"
@@ -124,7 +121,7 @@ class Flow(unittest.TestCase):
         return done.returncode, values, (done.stdout.splitlines() or [""])[0]
 
     def finish(self, plan, event="pull_request", tests=None):
-        """Run every group and the gate like the workflow does; return (gate exit code, outputs)."""
+        """Run every group and the gate like the workflow does; return the gate exit code."""
         results, history = self.root / "results", self.root / "history"
         for folder in (results, history):
             shutil.rmtree(folder, ignore_errors=True)
@@ -133,12 +130,11 @@ class Flow(unittest.TestCase):
             for i in range(len(plan["groups"]))
         ]
         outcome = tests or ("skipped" if not codes else "failure" if any(c.returncode for c in codes) else "success")
-        done, values = self.cli(
+        done, _ = self.cli(
             "gate", results, history, TEST_RULES_PLAN=json.dumps(plan), TEST_RULES_PLAN_RESULT="success",
             TEST_RULES_TESTS_RESULT=outcome, GITHUB_EVENT_NAME=event,
         )
-        self.outputs = values
-        return done.returncode, values["complete"]
+        return done.returncode
 
     def units(self, plan):
         return sorted(name for group in plan["groups"] for name in group)
@@ -154,7 +150,7 @@ class Flow(unittest.TestCase):
         self.add_selector()
         plan = self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"}))
         self.expect_full(plan, "pr_to_main")
-        self.assertEqual(self.finish(plan), (0, "true"))
+        self.assertEqual(self.finish(plan), 0)
 
     def test_draft_is_never_planned(self):
         event = self.repo.pull_request({"src/a.py": "2"})
@@ -177,7 +173,7 @@ class Flow(unittest.TestCase):
         self.add_selector()
         plan = self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"}, "next"))
         self.assertEqual((plan["mode"], self.units(plan)), ("selected", ["la", "s1", "s2"]))
-        self.assertEqual(self.finish(plan), (0, "false"))
+        self.assertEqual(self.finish(plan), 0)
 
     def test_next_falls_back_to_full(self):
         self.add_selector()
@@ -230,7 +226,7 @@ class Flow(unittest.TestCase):
         self.repo.commit({MANIFEST: body, "suite/one.test": "", "suite/two $(x).test": ""})
         plan = self.plan("pull_request", self.repo.pull_request({"suite/three.test": ""}))
         self.assertEqual((plan["total"], len(self.units(plan))), (7, 7))
-        self.assertEqual(self.finish(plan)[0], 0)
+        self.assertEqual(self.finish(plan), 0)
         self.assertIsNone(self.plan("pull_request", self.repo.pull_request({"elsewhere/new.test": ""})))
         self.assertIn("not run by any unit", self.last.stderr)
 
@@ -240,10 +236,9 @@ class Flow(unittest.TestCase):
         (self.repo.path / "tests/generated").write_text("")
         self.assertEqual(self.plan("pull_request", event), before)
 
-    def test_evidence_is_shared_between_group_counts_but_history_is_not(self):
+    def test_history_is_separate_per_group_count(self):
         event = self.repo.pull_request({"src/a.py": "2"})
         one, two = (self.plan("pull_request", event, TEST_RULES_MAX_GROUPS=n) for n in "23")
-        self.assertEqual(one["digest"], two["digest"])
         self.assertNotEqual(one["key"], two["key"])
 
     def test_tests_can_be_added(self):
@@ -253,54 +248,22 @@ class Flow(unittest.TestCase):
 
     # --- after the merge
 
-    def merged(self):
-        """Test a PR fully, then squash it onto main: a new commit with the same content."""
-        plan = self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"}))
+    def test_merged_content_is_always_retested_in_full(self):
+        self.finish(self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"})))
         tree = self.repo.git("rev-parse", "HEAD^{tree}")
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/a.py": "2"}, "squash")
-        self.assertEqual(self.repo.git("rev-parse", "HEAD^{tree}"), tree)
-        return plan
-
-    def publish_evidence(self, plan, digest=None, repository=1):
-        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.github.answer("/actions/workflows/ci.yml/runs", {"workflow_runs": [{
-            "id": 5, "event": "pull_request", "status": "completed", "conclusion": "success", "created_at": now,
-            "path": ".github/workflows/ci.yml", "repository": {"id": 1}, "head_repository": {"id": repository},
-        }]})
-        step = {"name": github_api.evidence_step_name(plan["tree"], digest or plan["digest"]), "conclusion": "success"}
-        self.github.answer("/actions/runs/5/jobs", {"total_count": 1, "jobs": [
-            {"name": "test-rules / gate-main", "conclusion": "success", "steps": [step]}
-        ]})
-
-    def push(self):
-        return self.plan("push", {"ref": "refs/heads/main", "before": self.repo.git("rev-parse", "HEAD^")})
-
-    def test_same_content_with_evidence_is_not_retested(self):
-        self.publish_evidence(self.merged())
-        plan = self.push()
-        self.assertEqual((plan["mode"], plan["reuse_run"], plan["groups"]), ("reuse", 5, []))
-        self.assertEqual(self.finish(plan, "push"), (0, "false"))
-        self.assertEqual(self.finish(plan, "push", tests="cancelled")[0], 1)
-
-    def test_retested_without_trusted_evidence(self):
-        plan = self.merged()
-        self.expect_full(self.push(), "evidence_unavailable")
-        self.publish_evidence(plan, digest="0" * 64)
-        self.expect_full(self.push(), "no_evidence")
-        self.publish_evidence(plan, repository=2)
-        self.expect_full(self.push(), "no_evidence")
-        self.publish_evidence(plan)
-        self.expect_full(self.plan("push", {"ref": "refs/heads/main"}, TEST_RULES_PYTHON_VERSION="3.12"), "no_evidence")
-
-    def test_retested_when_content_or_rules_differ(self):
-        self.publish_evidence(self.merged())
-        self.shared.commit({"rules/extra.txt": "new rules version"})
-        self.expect_full(self.push(), "no_evidence")
-        self.shared.git("reset", "-q", "--hard", "HEAD^")
-        self.assertEqual(self.push()["mode"], "reuse")
-        self.repo.commit({"src/b.py": "other work landed"})
-        self.expect_full(self.push(), "no_evidence")
+        for branch in ("main", "next"):
+            self.repo.git("clean", "-fdq")  # reports written by the previous run
+            self.repo.git("checkout", "-q", branch)
+            before = self.repo.git("rev-parse", "HEAD")
+            self.repo.commit({"src/a.py": "2"}, "squash")
+            self.assertEqual(self.repo.git("rev-parse", "HEAD^{tree}"), tree)
+            event = {"ref": f"refs/heads/{branch}", "before": before}
+            plan = self.plan("push", event)
+            self.expect_full(plan, "push")
+            self.assertEqual(self.finish(plan, "push"), 0)
+            self.assertEqual(self.finish(plan, "push", tests="skipped"), 1)
+            code, _, line = self.single("push", event)
+            self.assertEqual((code, line), (0, "mode=full reason=single_job units=4/4 groups=1"))
 
     # --- history
 
@@ -338,12 +301,6 @@ class Flow(unittest.TestCase):
         event["pull_request"]["draft"] = True
         self.assertEqual(self.single("pull_request", event)[0], 1)
 
-    def test_single_job_always_retests_after_a_merge(self):
-        self.publish_evidence(self.merged())
-        self.assertEqual(self.push()["mode"], "reuse")
-        code, _, line = self.single("push", {"ref": "refs/heads/main"})
-        self.assertEqual((code, line), (0, "mode=full reason=single_job units=4/4 groups=1"))
-
     def test_single_job_fails_with_any_failing_or_unclaimed_test(self):
         units = [unit("bad", command=["false"]), *UNITS]
         self.assertEqual(self.single("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*units)}))[0], 1)
@@ -357,23 +314,23 @@ class Flow(unittest.TestCase):
     def test_failure_blocks_and_is_recorded(self):
         units = [*UNITS, unit("bad", command=["false"])]
         plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*units)}))
-        self.assertEqual(self.finish(plan), (1, "false"))
+        self.assertEqual(self.finish(plan), 1)
         history = json.loads((self.root / "history/history.json").read_text())
         self.assertFalse(history["units"]["bad"]["passed"])
         self.assertEqual(len(history["units"]), 5)
 
-    def test_unit_without_report_passes_but_gives_no_evidence(self):
+    def test_unit_without_report_passes(self):
         plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, unit("plain"))}))
-        self.assertEqual(self.finish(plan), (0, "false"))
+        self.assertEqual(self.finish(plan), 0)
 
     def test_failed_setup_blocks(self):
         event = self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, setup=[["false"]])})
-        self.assertEqual(self.finish(self.plan("pull_request", event))[0], 1)
+        self.assertEqual(self.finish(self.plan("pull_request", event)), 1)
 
     def test_content_change_between_plan_and_run_is_refused(self):
         plan = self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"}))
         self.repo.commit({"src/a.py": "3"})
-        self.assertEqual(self.finish(plan)[0], 1)
+        self.assertEqual(self.finish(plan), 1)
 
     def test_invalid_inputs_are_refused(self):
         event = self.repo.pull_request({"src/a.py": "2"})
