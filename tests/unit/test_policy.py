@@ -73,39 +73,25 @@ class Selection(unittest.TestCase):
                 self.assertIsNone(policy.check_selection(self.request, response)[0])
 
 
-class History(unittest.TestCase):
-    def test_malformed_facts_are_dropped(self):
-        units = {"a": {}, "b": {}}
-        for fact in (None, {}, {"seconds": "1", "passed": True}, {"seconds": -1, "passed": True},
-                     {"seconds": float("inf"), "passed": True}, {"seconds": True, "passed": True},
-                     {"seconds": 1, "passed": 1}):
-            self.assertEqual(policy.clean_history({"schema": 1, "units": {"a": fact}}, units), {})
-        for data in (None, [], {"schema": 2, "units": {}}, {"schema": 1, "units": []}):
-            self.assertEqual(policy.clean_history(data, units), {})
-        self.assertEqual(
-            policy.clean_history({"schema": 1, "units": {"gone": {"seconds": 1, "passed": False}}}, units), {}
-        )
-
-    def test_history_never_removes_a_unit(self):
+class Schedule(unittest.TestCase):
+    def test_groups_hold_exactly_what_was_chosen(self):
         rng = random.Random(1)
         for _ in range(500):
             units = {f"u{i}": {"kind": rng.choice(["small", "long"])} for i in range(rng.randint(1, 12))}
-            chosen = {n for n in units if rng.random() < 0.6}
-            history = {
-                n: {"seconds": rng.choice([0.0, 1.0, 500.0]), "passed": rng.random() < 0.7}
-                for n in units if rng.random() < 0.7
-            }
-            groups = policy.schedule(units, chosen, history, rng.randint(1, 5))
+            chosen = {n for n in units if rng.random() < 0.8}
+            limit = rng.randint(1, 5)
+            groups = policy.schedule(units, chosen, limit)
             placed = [n for g in groups for n in g]
-            self.assertEqual(len(placed), len(set(placed)))
-            self.assertLessEqual(chosen, set(placed))
-            self.assertLessEqual(set(placed) - chosen, {n for n, f in history.items() if not f["passed"]})
+            self.assertEqual(sorted(placed), sorted(chosen))
+            self.assertEqual(len(groups), min(limit, len(chosen)))
             self.assertTrue(all(groups))
+            shuffled = dict(sorted(units.items(), key=lambda _: rng.random()))
+            self.assertEqual(policy.schedule(shuffled, chosen, limit), groups)
 
-    def test_previous_failure_runs_first(self):
-        units = {n: {"kind": "small"} for n in "abc"}
-        history = {"c": {"seconds": 99.0, "passed": False}, "a": {"seconds": 1.0, "passed": True}}
-        self.assertEqual(policy.schedule(units, set("abc"), history, 1)[0][0], "c")
+    def test_three_units_keep_three_groups(self):
+        for kinds in (["small"] * 3, ["long"] * 3, ["small", "long", "small"]):
+            units = {name: {"kind": kind} for name, kind in zip("cab", kinds, strict=True)}
+            self.assertEqual(sorted(policy.schedule(units, set(units), 3)), [["a"], ["b"], ["c"]])
 
 
 class Manifest(unittest.TestCase):
@@ -154,9 +140,41 @@ class Manifest(unittest.TestCase):
         base = declared(["tests/*"], ["tests/*"])
         self.assertEqual(manifest.reductions(base, declared(["**/*"], ["tests/a", "tests/b"]), tracked), [])
         self.assertEqual(len(manifest.reductions(base, declared(["tests/a"], ["tests/*"]), tracked)), 1)
-        self.assertEqual(len(manifest.reductions(base, declared(["tests/*"], ["tests/a"]), tracked)), 1)
+        self.assertTrue(manifest.reductions(base, declared(["tests/*"], ["tests/a"]), tracked))
         expanded = manifest.parse(manifest_bytes(unit("a", files=["tests/*"], command=["x", "{file}"])))
-        self.assertEqual(len(manifest.reductions(expanded, base, tracked)), 1)
+        self.assertTrue(manifest.reductions(expanded, base, tracked))
+
+    def test_every_file_lost_by_a_narrower_pattern_is_named(self):
+        listed = ["t/a.test.js", "t/b.js", "t/c.js"]
+
+        def declared(*units):
+            return manifest.parse(manifest_bytes(*(
+                unit(name, kind, **{key: patterns}, command=["x", "{files}"] if key == "files" else ["x"])
+                for name, kind, key, patterns in units
+            ), inventory=["t/*.test.js"]))
+
+        everything, without_a = ["t/*"], ["t/b.js", "t/c.js"]
+        for kind in ("small", "long"):
+            for key in ("files", "covers"):
+                whole = ("u", kind, key, everything)
+                narrow = ("u", kind, key, without_a)
+                for base, head in (
+                    ([whole], [narrow]),  # nobody lists it any more
+                    ([whole, ("v", kind, key, everything)], [narrow, ("v", kind, key, everything)]),  # one of two
+                ):
+                    with self.subTest(kind=kind, key=key, units=len(base)):
+                        found = manifest.reductions(declared(*base), declared(*head), listed)
+                        self.assertTrue(found)
+                        self.assertTrue(all("t/a.test.js" in line and "t/b.js" not in line for line in found))
+                # Splitting a unit keeps every file listed, so it stays possible.
+                split = declared(narrow, ("v", kind, key, ["t/a.test.js"]))
+                self.assertEqual(manifest.reductions(declared(whole), split, listed), [])
+        weaker = declared(("u", "long", "files", without_a), ("v", "long", "covers", ["t/a.test.js"]))
+        found = manifest.reductions(declared(("u", "long", "files", everything)), weaker, listed)
+        self.assertEqual(found, ["passed to fewer commands: ['t/a.test.js']"])
+        selectable = declared(("u", "small", "covers", without_a), ("v", "long", "covers", ["t/a.test.js"]))
+        found = manifest.reductions(declared(("u", "small", "covers", everything)), selectable, listed)
+        self.assertEqual(found, ["listed by fewer always-run units: ['t/a.test.js']"])
 
 
 class Expansion(unittest.TestCase):

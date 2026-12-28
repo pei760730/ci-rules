@@ -1,13 +1,11 @@
-"""Pure decisions: which mode applies, whether a selection is usable, how work is ordered."""
-import math
-
+"""Pure decisions: which mode applies, whether a selection is usable, how work is grouped."""
 from common import SCHEMA, RulesError, digest
 
 FULL_BRANCH = "main"
 SELECT_BRANCH = "next"
 PRIVILEGED_EVENTS = {"pull_request_target", "workflow_run", "issue_comment", "issues", "discussion", "discussion_comment"}
 MAX_CHANGED_FILES = 3000
-DEFAULT_SECONDS = {"small": 10.0, "long": 120.0}
+ASSUMED_SECONDS = {"small": 10, "long": 120}
 
 
 def decide(event_name, event):
@@ -63,41 +61,22 @@ def check_selection(request, response):
     return set(response["selected"]), "selected"
 
 
-def clean_history(data, units):
-    """Keep only well-formed facts about units that exist now; drop everything else."""
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("units"), dict):
-        return {}
-    kept = {}
-    for name, fact in data["units"].items():
-        if name not in units or not isinstance(fact, dict):
-            continue
-        seconds, passed = fact.get("seconds"), fact.get("passed")
-        if type(seconds) in (int, float) and type(passed) is bool and 0 <= seconds <= 86400 and math.isfinite(seconds):
-            kept[name] = {"seconds": float(seconds), "passed": passed}
-    return kept
+def schedule(units, chosen, max_groups):
+    """Return groups holding exactly `chosen`, fixed by the committed content alone.
 
-
-def schedule(units, chosen, history, max_groups):
-    """Return groups of ids covering at least `chosen`.
-
-    History may order, group, or add previously failing units. It has no way to
-    remove one: the result is checked to be a superset of `chosen`.
+    The heaviest unit goes to the emptiest group, ties by id. No more units than
+    `max_groups` therefore means one group per unit.
     """
-    failing = {name for name, fact in history.items() if name in units and not fact["passed"]}
-    final = set(chosen) | failing
-
     def seconds(name):
-        return history[name]["seconds"] if name in history else DEFAULT_SECONDS[units[name]["kind"]]
+        return ASSUMED_SECONDS[units[name]["kind"]]
 
-    groups = [[] for _ in range(min(max_groups, len(final)))]
-    loads = [0.0] * len(groups)
-    for name in sorted(final, key=lambda n: (-seconds(n), n)):
+    groups = [[] for _ in range(min(max_groups, len(chosen)))]
+    loads = [0] * len(groups)
+    for name in sorted(chosen, key=lambda n: (-seconds(n), n)):
         target = loads.index(min(loads))
         groups[target].append(name)
         loads[target] += seconds(name)
-    # A long run of zero-second units may leave a group empty; an empty job proves nothing.
-    groups = [sorted(g, key=lambda n: (n not in failing, seconds(n), n)) for g in groups if g]
     placed = [name for group in groups for name in group]
-    if len(placed) != len(set(placed)) or set(placed) != final or not set(chosen) <= final:
+    if len(placed) != len(set(placed)) or set(placed) != set(chosen) or not all(groups):
         raise RulesError("internal: schedule lost or duplicated a unit")
-    return groups
+    return [sorted(group, key=lambda n: (seconds(n), n)) for group in groups]

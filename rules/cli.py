@@ -6,7 +6,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gate  # noqa: E402
-import github_api  # noqa: E402
 import plan  # noqa: E402
 import runner  # noqa: E402
 from common import VERSION_RE, RulesError, canonical, digest, parse_json  # noqa: E402
@@ -39,18 +38,17 @@ def _workflow_path(repository):
     return reference[len(prefix):]
 
 
-def _build(repo, rules_repo, max_groups, api):
+def _build(repo, rules_repo, max_groups):
     with open(os.environ["GITHUB_EVENT_PATH"], "rb") as handle:
         event = parse_json(handle.read())
     env = {
         "sha": os.environ["GITHUB_SHA"],
-        "repository_id": int(os.environ["GITHUB_REPOSITORY_ID"]),
         "workflow_path": _workflow_path(os.environ["GITHUB_REPOSITORY"]),
         "python_version": _version("TEST_RULES_PYTHON_VERSION"),
         "node_version": _version("TEST_RULES_NODE_VERSION"),
         "max_groups": max_groups,
     }
-    result = plan.build(repo, rules_repo, os.environ["GITHUB_EVENT_NAME"], event, env, api)
+    result = plan.build(repo, rules_repo, os.environ["GITHUB_EVENT_NAME"], event, env)
     count = sum(len(group) for group in result["groups"])
     line = f"mode={result['mode']} reason={result['reason']} units={count}/{result['total']} groups={len(result['groups'])}"
     print(line, flush=True)
@@ -62,10 +60,7 @@ def plan_command(repo, rules_repo):
     max_groups = os.environ.get("TEST_RULES_MAX_GROUPS", "")
     if not (max_groups.isascii() and max_groups.isdigit() and 2 <= int(max_groups) <= 20):
         raise RulesError("max-groups must be 1, or 2..20 for grouped runs")
-    api = github_api.Api(
-        os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["TEST_RULES_TOKEN"]
-    )
-    result = _build(repo, rules_repo, int(max_groups), api)
+    result = _build(repo, rules_repo, int(max_groups))
     _outputs(
         plan=canonical(result), key=result["key"], groups=canonical(list(range(len(result["groups"])))),
     )
@@ -74,7 +69,7 @@ def plan_command(repo, rules_repo):
 
 def single_command(repo, rules_repo):
     """Plan and run everything in this process. The exit code is the whole result: no files."""
-    data = _build(repo, rules_repo, 1, None)
+    data = _build(repo, rules_repo, 1)
     results = runner.run_group(repo, data, 0)["units"]
     if data["mode"] != "full" or digest(sorted(unit["id"] for unit in results)) != data["inventory"]:
         raise RulesError("internal: the single job must run every unit")
@@ -90,29 +85,26 @@ def run_command(repo, output):
     return 0 if all(unit["status"] == "passed" for unit in result["units"]) else 1
 
 
-def gate_command(results, history):
+def gate_command(results):
     verdict = gate.evaluate(
         os.environ.get("TEST_RULES_PLAN", ""), os.environ.get("TEST_RULES_PLAN_RESULT", ""),
         os.environ.get("TEST_RULES_TESTS_RESULT", ""), Path(results),
     )
-    if verdict["history"] and verdict["history"]["units"]:
-        Path(history).mkdir(parents=True, exist_ok=True)
-        (Path(history) / "history.json").write_text(canonical(verdict["history"]), encoding="utf-8")
     for message in verdict["messages"]:
         print(message)
-    _outputs(key=verdict["key"])
     return 0 if verdict["ok"] else 1
 
 
-COMMANDS = {"single": single_command, "plan": plan_command, "run": run_command, "gate": gate_command}
+COMMANDS = {"single": (single_command, 2), "plan": (plan_command, 2), "run": (run_command, 2), "gate": (gate_command, 1)}
 
 
 def main(argv):
-    if len(argv) != 3 or argv[0] not in COMMANDS:
-        print("usage: cli.py single|plan REPO RULES_REPO | run REPO OUTPUT_DIR | gate RESULTS_DIR HISTORY_DIR", file=sys.stderr)
+    command, count = COMMANDS.get(argv[0] if argv else "", (None, 0))
+    if command is None or len(argv) != count + 1:
+        print("usage: cli.py single|plan REPO RULES_REPO | run REPO OUTPUT_DIR | gate RESULTS_DIR", file=sys.stderr)
         return 2
     try:
-        return COMMANDS[argv[0]](argv[1], argv[2])
+        return command(*argv[1:])
     except RulesError as error:
         print(f"test-rules: {error}", file=sys.stderr)
         return 1

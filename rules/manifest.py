@@ -1,6 +1,7 @@
 """The caller's declaration of its complete test inventory, expanded against git-tracked files."""
 import hashlib
 import re
+from collections import Counter
 from pathlib import PurePosixPath
 
 from common import SCHEMA, RulesError, git, parse_json
@@ -204,16 +205,19 @@ def read(repo, revision, path=PATH):
     return git(repo, "cat-file", "blob", f"{revision}:{path}")
 
 
-def _claims(declared, tracked, kind):
-    patterns = [
-        pattern for unit in declared["units"].values() if unit["kind"] == kind
-        for pattern in (unit["files"] or []) + (unit["covers"] or [])
-    ]
-    return match(patterns, tracked)
+def _claims(declared, listed, counts):
+    """How many of the units accepted by `counts` list each file."""
+    return Counter(
+        path for unit in declared["units"].values() if counts(unit)
+        for path in match((unit["files"] or []) + (unit["covers"] or []), listed)
+    )
 
 
-def reductions(base, head, tracked):
-    """Every way `head` checks less than `base` would on the same files. Empty means nothing was reduced."""
+def reductions(base, head, listed):
+    """Every way `head` checks less than `base` would on the same files. Empty means nothing was reduced.
+
+    `listed` holds the files of both sides, so dropping a file together with its pattern shows as well.
+    """
     found = []
     for name, old in base["units"].items():
         new = head["units"].get(name)
@@ -228,8 +232,16 @@ def reductions(base, head, tracked):
             found.append(f"{name}: report removed")
         if new["max_skips"] > old["max_skips"]:
             found.append(f"{name}: more skips allowed")
-    if match(base["inventory"], tracked) - match(head["inventory"], tracked):
-        found.append("inventory: recognises fewer test files")
-    if _claims(base, tracked, "small") - _claims(head, tracked, "small"):
-        found.append("units: always-run files became selectable or unclaimed")
+    lost = {"inventory no longer recognises": match(base["inventory"], listed) - match(head["inventory"], listed)}
+    # Counting per file, not just membership: one of two units dropping a file is a reduction too.
+    for text, counts in (
+        ("listed by fewer units", lambda unit: True),
+        ("listed by fewer always-run units", lambda unit: unit["kind"] == "small"),
+        ("passed to fewer commands", lambda unit: unit["files"]),
+    ):
+        lost[text] = _claims(base, listed, counts) - _claims(head, listed, counts)
+    for text, files in lost.items():
+        if files:
+            more = f" and {len(files) - 5} more" if len(files) > 5 else ""
+            found.append(f"{text}: {ascii(sorted(files)[:5])}{more}")
     return found

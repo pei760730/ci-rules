@@ -12,8 +12,8 @@ def _load(directory, index):
 
 
 def evaluate(plan_text, plan_result, tests_result, directory):
-    """Return {ok, messages, history, key}."""
-    failed = {"ok": False, "messages": [], "history": None, "key": ""}
+    """Return {ok, messages}."""
+    failed = {"ok": False, "messages": []}
     if plan_result != "success":
         return {**failed, "messages": [f"plan job result: {plan_result or 'unknown'}"]}
     try:
@@ -30,7 +30,7 @@ def evaluate(plan_text, plan_result, tests_result, directory):
     if not planned or (mode == "full" and digest(sorted(planned)) != plan["inventory"]):
         return {**failed, "messages": ["plan does not cover every required unit"]}
 
-    messages, history = [], {}
+    messages = []
     if tests_result != "success":
         messages.append(f"test jobs result: {tests_result or 'unknown'}")
     for index, names in enumerate(groups):
@@ -44,13 +44,8 @@ def evaluate(plan_text, plan_result, tests_result, directory):
             if sorted(unit["id"] for unit in units) != sorted(names):
                 raise ValueError("result does not list every planned unit")
             for unit in units:
-                passed = unit["status"] == "passed"
-                history[unit["id"]] = {"seconds": unit["seconds"], "passed": passed}
-                if not passed:
+                if unit["status"] != "passed":
                     messages.append(f"{unit['id']}: not passed")
         except (ValueError, KeyError, TypeError, OSError) as error:
             messages.append(f"group {index}: no valid result ({type(error).__name__})")
-    return {
-        "ok": not messages, "messages": messages or [f"{len(planned)} unit(s) passed"],
-        "history": {"schema": SCHEMA, "units": history}, "key": plan["key"],
-    }
+    return {"ok": not messages, "messages": messages or [f"{len(planned)} unit(s) passed"]}

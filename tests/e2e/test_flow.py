@@ -1,15 +1,11 @@
-"""Plan, run and gate through the real command line, on synthetic repositories and a local fake API."""
-import http.server
-import io
+"""Plan, run and gate through the real command line, on synthetic repositories."""
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-import zipfile
 from pathlib import Path
 
 from tests.support import GIT_ENV, RULES, Repo, manifest_bytes, unit
@@ -39,42 +35,11 @@ UNITS = [reported("s1", covers=["tests/*"]), reported("s2"), reported("la", "lon
          reported("lb", "long", hints={"path": "src/b"})]
 
 
-class FakeGitHub:
-    """Answers only what a test registers; everything else is a 404."""
-
-    def __init__(self):
-        self.answers = {}
-        outer = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                body = outer.answers.get(self.path.split("?")[0])
-                self.send_response(200 if body is not None else 404)
-                self.end_headers()
-                self.wfile.write(body or b"{}")
-
-            def log_message(self, *args):
-                pass
-
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def answer(self, path, value):
-        self.answers["/repos/o/r" + path] = value if isinstance(value, bytes) else json.dumps(value).encode()
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
 class Flow(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.github = FakeGitHub()
-        self.addCleanup(self.github.close)
         self.shared = Repo(self.root / "shared")
         shutil.copytree(RULES, self.shared.path / "rules", ignore=shutil.ignore_patterns("__pycache__", "selector.py"))
         self.shared.commit({})
@@ -88,12 +53,11 @@ class Flow(unittest.TestCase):
     def cli(self, *args, **env):
         outputs = self.root / "out"
         outputs.write_text("")
-        clean = {k: v for k, v in GIT_ENV.items() if not k.startswith(("GITHUB_", "TEST_RULES_", "GH_"))
-                 and k.lower() not in {"http_proxy", "https_proxy", "all_proxy"}}
+        clean = {k: v for k, v in GIT_ENV.items() if not k.startswith(("GITHUB_", "TEST_RULES_", "GH_"))}
         done = subprocess.run(
             [sys.executable, "-I", str(self.shared.path / "rules/cli.py"), *map(str, args)], cwd=self.root,
             capture_output=True, text=True, env={
-                **clean, "GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": os.devnull, "NO_PROXY": "*", **env,
+                **clean, "GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": os.devnull, **env,
             },
         )
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
@@ -104,34 +68,32 @@ class Flow(unittest.TestCase):
         path.write_text(json.dumps(event))
         self.last, values = self.cli(command, self.repo.path, self.shared.path, **{
             "GITHUB_EVENT_NAME": name, "GITHUB_EVENT_PATH": str(path), "GITHUB_REPOSITORY": "o/r",
-            "GITHUB_REPOSITORY_ID": "1", "GITHUB_SHA": self.repo.git("rev-parse", "HEAD"),
+            "GITHUB_SHA": self.repo.git("rev-parse", "HEAD"),
             "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/ci.yml@refs/x", **env,
         })
         return self.last, values
 
     def plan(self, name, event, **env):
-        done, values = self.on_event("plan", name, event, **{
-            "GITHUB_API_URL": self.github.url, "TEST_RULES_TOKEN": "synthetic", "TEST_RULES_MAX_GROUPS": "2", **env,
-        })
+        """The grouped layout. Like the workflow, it hands over neither a token nor an API address."""
+        done, values = self.on_event("plan", name, event, **{"TEST_RULES_MAX_GROUPS": "2", **env})
         return json.loads(values["plan"]) if done.returncode == 0 else None
 
     def single(self, name, event):
-        """The single-job layout: no token, no API address. Returns (exit code, outputs, first line)."""
+        """The single-job layout. Returns (exit code, outputs, first line)."""
         done, values = self.on_event("single", name, event)
         return done.returncode, values, (done.stdout.splitlines() or [""])[0]
 
     def finish(self, plan, event="pull_request", tests=None):
         """Run every group and the gate like the workflow does; return the gate exit code."""
-        results, history = self.root / "results", self.root / "history"
-        for folder in (results, history):
-            shutil.rmtree(folder, ignore_errors=True)
+        results = self.root / "results"
+        shutil.rmtree(results, ignore_errors=True)
         codes = [
             self.cli("run", self.repo.path, results, TEST_RULES_PLAN=json.dumps(plan), TEST_RULES_GROUP=str(i))[0]
             for i in range(len(plan["groups"]))
         ]
         outcome = tests or ("skipped" if not codes else "failure" if any(c.returncode for c in codes) else "success")
         done, _ = self.cli(
-            "gate", results, history, TEST_RULES_PLAN=json.dumps(plan), TEST_RULES_PLAN_RESULT="success",
+            "gate", results, TEST_RULES_PLAN=json.dumps(plan), TEST_RULES_PLAN_RESULT="success",
             TEST_RULES_TESTS_RESULT=outcome, GITHUB_EVENT_NAME=event,
         )
         return done.returncode
@@ -213,6 +175,26 @@ class Flow(unittest.TestCase):
                 self.assertIn("must not be reduced", self.last.stderr)
         self.assertIsNone(self.plan("pull_request", self.repo.pull_request({MANIFEST: None})))
 
+    def test_narrower_pattern_is_refused_and_names_the_lost_files(self):
+        def body(*patterns):
+            suite = {"id": "suite", "kind": "long", "files": list(patterns), "command": ["test", "-f", "{file}"]}
+            return manifest_bytes(*UNITS, suite)  # the inventory does not know about suite/
+
+        self.repo.git("checkout", "-q", "main")
+        before = self.repo.commit({MANIFEST: body("suite/*"), "suite/a": "", "suite/b": ""})
+        for files in ({MANIFEST: body("suite/a")}, {MANIFEST: body("suite/a"), "suite/b": None}):
+            self.assertIsNone(self.plan("pull_request", self.repo.pull_request(files)))
+            self.assertIn("listed by fewer units: ['suite/b']", self.last.stderr)
+            self.assertEqual(self.single("pull_request", self.repo.pull_request(files))[0], 1)
+        plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: body("suite/a", "suite/b"), "suite/c": ""}))
+        self.assertIsNone(plan)
+        self.assertIn("['suite/c']", self.last.stderr)
+        plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: body("suite/**"), "suite/c": ""}))
+        self.assertEqual((plan["mode"], plan["total"], len(self.units(plan))), ("full", 7, 7))
+        self.repo.git("checkout", "-q", "main")
+        self.repo.commit({MANIFEST: body("suite/a")})
+        self.assertIsNone(self.plan("push", {"ref": "refs/heads/main", "before": before}))
+
     def test_push_that_reduces_tests_is_refused(self):
         self.repo.git("checkout", "-q", "main")
         before = self.repo.git("rev-parse", "HEAD")
@@ -236,10 +218,29 @@ class Flow(unittest.TestCase):
         (self.repo.path / "tests/generated").write_text("")
         self.assertEqual(self.plan("pull_request", event), before)
 
-    def test_history_is_separate_per_group_count(self):
+    def test_groups_are_fixed_by_content(self):
         event = self.repo.pull_request({"src/a.py": "2"})
-        one, two = (self.plan("pull_request", event, TEST_RULES_MAX_GROUPS=n) for n in "23")
-        self.assertNotEqual(one["key"], two["key"])
+        two, three = (self.plan("pull_request", event, TEST_RULES_MAX_GROUPS=n) for n in "23")
+        self.assertEqual(three, self.plan("pull_request", event, TEST_RULES_MAX_GROUPS="3"))
+        self.assertEqual((len(two["groups"]), len(three["groups"])), (2, 3))
+        self.assertNotEqual(two["key"], three["key"])  # result files of two layouts never mix
+
+    def test_three_units_in_three_groups_need_every_result(self):
+        three = [UNITS[0], UNITS[1], UNITS[2]]
+        self.repo.git("checkout", "-q", "main")
+        self.repo.git("checkout", "-q", "--orphan", "fresh")
+        self.repo.commit({MANIFEST: manifest_bytes(*three)})
+        self.repo.git("branch", "-f", "main", "fresh")
+        for event_name, event in (
+            ("pull_request", self.repo.pull_request({"src/a.py": "2"})), ("push", {"ref": "refs/heads/main"}),
+        ):
+            plan = self.plan(event_name, event, TEST_RULES_MAX_GROUPS="3")
+            self.assertEqual(sorted(map(len, plan["groups"])), [1, 1, 1])
+            self.assertEqual(self.finish(plan, event_name), 0)
+        (self.root / "results/group-2.json").unlink()
+        done, _ = self.cli("gate", self.root / "results", TEST_RULES_PLAN=json.dumps(plan),
+                           TEST_RULES_PLAN_RESULT="success", TEST_RULES_TESTS_RESULT="success")
+        self.assertEqual(done.returncode, 1)
 
     def test_tests_can_be_added(self):
         event = self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, unit("new"))}, "next")
@@ -264,27 +265,6 @@ class Flow(unittest.TestCase):
             self.assertEqual(self.finish(plan, "push", tests="skipped"), 1)
             code, _, line = self.single("push", event)
             self.assertEqual((code, line), (0, "mode=full reason=single_job units=4/4 groups=1"))
-
-    # --- history
-
-    def publish_history(self, plan, units):
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as handle:
-            handle.writestr("history.json", json.dumps({"schema": 1, "units": units}))
-        self.github.answer("/actions/artifacts", {"artifacts": [{
-            "id": 3, "name": f"test-rules-history-{plan['key']}", "expired": False, "size_in_bytes": 10,
-            "created_at": "2030-01-01T00:00:00Z", "workflow_run": {"repository_id": 1, "head_repository_id": 1},
-        }]})
-        self.github.answer("/actions/artifacts/3/zip", buffer.getvalue())
-
-    def test_history_adds_coverage_and_never_removes_it(self):
-        self.add_selector()
-        event = self.repo.pull_request({"src/a.py": "2"}, "next")
-        plan = self.plan("pull_request", event)
-        self.publish_history(plan, {"la": {"seconds": 0, "passed": True}, "s1": {"seconds": 0, "passed": True}})
-        self.assertEqual(self.units(self.plan("pull_request", event)), ["la", "s1", "s2"])
-        self.publish_history(plan, {"lb": {"seconds": 9, "passed": False}, "$(evil)": {"seconds": 1, "passed": False}})
-        self.expect_full(self.plan("pull_request", event), "everything_selected")
 
     # --- single job
 
@@ -311,13 +291,10 @@ class Flow(unittest.TestCase):
 
     # --- results
 
-    def test_failure_blocks_and_is_recorded(self):
+    def test_failure_blocks(self):
         units = [*UNITS, unit("bad", command=["false"])]
         plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*units)}))
         self.assertEqual(self.finish(plan), 1)
-        history = json.loads((self.root / "history/history.json").read_text())
-        self.assertFalse(history["units"]["bad"]["passed"])
-        self.assertEqual(len(history["units"]), 5)
 
     def test_unit_without_report_passes(self):
         plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, unit("plain"))}))

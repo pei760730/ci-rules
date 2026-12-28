@@ -5,7 +5,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import github_api
 import manifest
 import policy
 from common import SCHEMA, SHA_RE, RulesError, canonical, commit_id, digest, git, parse_json, tree_id
@@ -86,10 +85,9 @@ def select(repo, base, same_manifest, tree, units, selector):
     return policy.check_selection(request, response)
 
 
-def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
-    """Without `api` (single job) the plan is always full and consults no earlier run."""
+def build(repo, rules_repo, event_name, event, env, selector=SELECTOR):
     intent, reason = policy.decide(event_name, event)
-    if api is None:
+    if env["max_groups"] == 1:
         intent, reason = "full", "single_job"
     if commit_id(repo, "HEAD") != env["sha"]:
         raise RulesError("checked-out commit is not the commit of this event")
@@ -113,7 +111,8 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
             previous = manifest.parse(base_raw)
         except RulesError:
             previous = None  # An unreadable base cannot be compared; the run is full either way.
-        reduced = manifest.reductions(previous, current, tracked) if previous else []
+        listed = sorted({*tracked, *manifest.tracked_files(repo, base)})
+        reduced = manifest.reductions(previous, current, listed) if previous else []
         if reduced:
             raise RulesError("existing tests must not be reduced: " + "; ".join(reduced[:20]))
 
@@ -129,18 +128,11 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
             mode = "selected"
             chosen = {name for name, unit in units.items() if unit["kind"] == "small"} | selected
 
-    history = {}
-    try:
-        documents = github_api.load_history(api, env["repository_id"], f"test-rules-history-{key}") if api else []
-        for document in reversed(documents):
-            history.update(policy.clean_history(document, units))
-    except github_api.ApiError:
-        history = {}
-    groups = policy.schedule(units, chosen, history, env["max_groups"])
+    groups = policy.schedule(units, chosen, env["max_groups"])
     if not groups:
         # Nothing small and nothing selected: an empty run proves nothing, so run everything.
         mode, reason = "full", "empty_selection"
-        groups = policy.schedule(units, set(units), history, env["max_groups"])
+        groups = policy.schedule(units, set(units), env["max_groups"])
     elif mode == "selected" and sum(map(len, groups)) == len(units):
         mode, reason = "full", "everything_selected"
 
