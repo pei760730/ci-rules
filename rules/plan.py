@@ -111,7 +111,8 @@ def build(repo, rules_repo, event_name, event, env, selector=SELECTOR):
             previous = manifest.parse(base_raw)
         except RulesError:
             previous = None  # An unreadable base cannot be compared; the run is full either way.
-        reduced = manifest.reductions(previous, current, tracked) if previous else []
+        listed = sorted({*tracked, *manifest.tracked_files(repo, base)})
+        reduced = manifest.reductions(previous, current, listed) if previous else []
         if reduced:
             raise RulesError("existing tests must not be reduced: " + "; ".join(reduced[:20]))
 

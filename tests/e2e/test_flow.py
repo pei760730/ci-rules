@@ -175,6 +175,26 @@ class Flow(unittest.TestCase):
                 self.assertIn("must not be reduced", self.last.stderr)
         self.assertIsNone(self.plan("pull_request", self.repo.pull_request({MANIFEST: None})))
 
+    def test_narrower_pattern_is_refused_and_names_the_lost_files(self):
+        def body(*patterns):
+            suite = {"id": "suite", "kind": "long", "files": list(patterns), "command": ["test", "-f", "{file}"]}
+            return manifest_bytes(*UNITS, suite)  # the inventory does not know about suite/
+
+        self.repo.git("checkout", "-q", "main")
+        before = self.repo.commit({MANIFEST: body("suite/*"), "suite/a": "", "suite/b": ""})
+        for files in ({MANIFEST: body("suite/a")}, {MANIFEST: body("suite/a"), "suite/b": None}):
+            self.assertIsNone(self.plan("pull_request", self.repo.pull_request(files)))
+            self.assertIn("listed by fewer units: ['suite/b']", self.last.stderr)
+            self.assertEqual(self.single("pull_request", self.repo.pull_request(files))[0], 1)
+        plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: body("suite/a", "suite/b"), "suite/c": ""}))
+        self.assertIsNone(plan)
+        self.assertIn("['suite/c']", self.last.stderr)
+        plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: body("suite/**"), "suite/c": ""}))
+        self.assertEqual((plan["mode"], plan["total"], len(self.units(plan))), ("full", 7, 7))
+        self.repo.git("checkout", "-q", "main")
+        self.repo.commit({MANIFEST: body("suite/a")})
+        self.assertIsNone(self.plan("push", {"ref": "refs/heads/main", "before": before}))
+
     def test_push_that_reduces_tests_is_refused(self):
         self.repo.git("checkout", "-q", "main")
         before = self.repo.git("rev-parse", "HEAD")

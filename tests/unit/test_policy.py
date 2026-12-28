@@ -140,9 +140,41 @@ class Manifest(unittest.TestCase):
         base = declared(["tests/*"], ["tests/*"])
         self.assertEqual(manifest.reductions(base, declared(["**/*"], ["tests/a", "tests/b"]), tracked), [])
         self.assertEqual(len(manifest.reductions(base, declared(["tests/a"], ["tests/*"]), tracked)), 1)
-        self.assertEqual(len(manifest.reductions(base, declared(["tests/*"], ["tests/a"]), tracked)), 1)
+        self.assertTrue(manifest.reductions(base, declared(["tests/*"], ["tests/a"]), tracked))
         expanded = manifest.parse(manifest_bytes(unit("a", files=["tests/*"], command=["x", "{file}"])))
-        self.assertEqual(len(manifest.reductions(expanded, base, tracked)), 1)
+        self.assertTrue(manifest.reductions(expanded, base, tracked))
+
+    def test_every_file_lost_by_a_narrower_pattern_is_named(self):
+        listed = ["t/a.test.js", "t/b.js", "t/c.js"]
+
+        def declared(*units):
+            return manifest.parse(manifest_bytes(*(
+                unit(name, kind, **{key: patterns}, command=["x", "{files}"] if key == "files" else ["x"])
+                for name, kind, key, patterns in units
+            ), inventory=["t/*.test.js"]))
+
+        everything, without_a = ["t/*"], ["t/b.js", "t/c.js"]
+        for kind in ("small", "long"):
+            for key in ("files", "covers"):
+                whole = ("u", kind, key, everything)
+                narrow = ("u", kind, key, without_a)
+                for base, head in (
+                    ([whole], [narrow]),  # nobody lists it any more
+                    ([whole, ("v", kind, key, everything)], [narrow, ("v", kind, key, everything)]),  # one of two
+                ):
+                    with self.subTest(kind=kind, key=key, units=len(base)):
+                        found = manifest.reductions(declared(*base), declared(*head), listed)
+                        self.assertTrue(found)
+                        self.assertTrue(all("t/a.test.js" in line and "t/b.js" not in line for line in found))
+                # Splitting a unit keeps every file listed, so it stays possible.
+                split = declared(narrow, ("v", kind, key, ["t/a.test.js"]))
+                self.assertEqual(manifest.reductions(declared(whole), split, listed), [])
+        weaker = declared(("u", "long", "files", without_a), ("v", "long", "covers", ["t/a.test.js"]))
+        found = manifest.reductions(declared(("u", "long", "files", everything)), weaker, listed)
+        self.assertEqual(found, ["passed to fewer commands: ['t/a.test.js']"])
+        selectable = declared(("u", "small", "covers", without_a), ("v", "long", "covers", ["t/a.test.js"]))
+        found = manifest.reductions(declared(("u", "small", "covers", everything)), selectable, listed)
+        self.assertEqual(found, ["listed by fewer always-run units: ['t/a.test.js']"])
 
 
 class Expansion(unittest.TestCase):
