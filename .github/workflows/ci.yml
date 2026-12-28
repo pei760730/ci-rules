@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main, next]
+
+permissions: {}
+
+jobs:
+  # This repository is tested by the very workflow it publishes.
+  test-rules:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/test-rules.yml
+
+  # The same suite through the grouped layout, so both layouts are exercised before a release.
+  test-rules-grouped:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/test-rules.yml
+    with:
+      max-groups: 2
+
+  # The rules must not be their own only judge: a broken gate would approve itself.
+  independent:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: independent-${{ github.workflow_ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -t . -v

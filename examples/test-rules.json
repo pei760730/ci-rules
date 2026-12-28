@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "setup": [["npm", "ci"]],
+  "inventory": ["**/*.test.mjs", "**/test_*.py"],
+  "units": [
+    {
+      "id": "unit",
+      "kind": "small",
+      "files": ["tests/unit/**/*.test.mjs"],
+      "command": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "{files}"],
+      "report": "unit.xml"
+    },
+    {
+      "id": "browser",
+      "kind": "long",
+      "files": ["tests/browser/**/*.test.mjs"],
+      "command": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "{file}"],
+      "report": "browser.xml",
+      "timeout_minutes": 20
+    },
+    {
+      "id": "python",
+      "kind": "small",
+      "covers": ["tools/**/test_*.py"],
+      "command": ["python3", "-m", "pytest", "tools", "--junitxml={report}"],
+      "report": "python.xml"
+    }
+  ]
+}
