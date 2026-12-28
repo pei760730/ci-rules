@@ -1,4 +1,4 @@
-"""Run one unittest directory and write a JUnit XML report: run_with_report.py DIRECTORY REPORT."""
+"""Run unittest files and write a JUnit XML report: run_with_report.py REPORT FILE..."""
 import sys
 import unittest
 import xml.etree.ElementTree as ElementTree
@@ -45,11 +45,12 @@ class Result(unittest.TextTestResult):
             self._record(test, "failure")
 
 
-def main(directory, report):
+def main(report, *files):
     sys.path.insert(0, str(ROOT))
-    suite = unittest.defaultTestLoader.discover(str(ROOT / directory), top_level_dir=str(ROOT))
+    names = [".".join(Path(file).with_suffix("").parts) for file in files]
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(resultclass=Result, verbosity=2).run(suite)
-    document = ElementTree.Element("testsuite", name=directory)
+    document = ElementTree.Element("testsuite", name="unittest")
     for name, outcome in result.outcomes.items():
         case = ElementTree.SubElement(document, "testcase", name=name)
         if outcome:
@@ -61,4 +62,4 @@ def main(directory, report):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(*sys.argv[1:]))

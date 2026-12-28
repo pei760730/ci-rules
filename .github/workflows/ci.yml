@@ -16,6 +16,15 @@ jobs:
       actions: read
     uses: ./.github/workflows/test-rules.yml
 
+  # The same suite through the grouped layout, so both layouts are exercised before a release.
+  test-rules-grouped:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/test-rules.yml
+    with:
+      max-groups: 2
+
   # The rules must not be their own only judge: a broken gate would approve itself.
   independent:
     if: github.event.pull_request.draft != true

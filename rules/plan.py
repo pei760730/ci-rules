@@ -95,7 +95,8 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
     if raw is None:
         raise RulesError(f"{manifest.PATH} is missing")
     current = manifest.parse(raw)
-    units = current["units"]
+    tracked = manifest.tracked_files(repo)
+    units = manifest.expand(current, tracked)
 
     # Coverage may only grow relative to the base.
     base = None
@@ -109,12 +110,12 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
             previous = manifest.parse(base_raw)
         except RulesError:
             previous = None  # An unreadable base cannot be compared; the run is full either way.
-        reduced = manifest.reductions(previous, current) if previous else []
+        reduced = manifest.reductions(previous, current, tracked) if previous else []
         if reduced:
             raise RulesError("existing tests must not be reduced: " + "; ".join(reduced[:20]))
 
     identity = {key: env[key] for key in ("workflow_path", "python_version", "node_version")}
-    key = digest(identity)[:12]
+    key = digest({**identity, "max_groups": env["max_groups"]})[:12]
     proof = digest({**identity, "rules_tree": tree_id(rules_repo), "schema": SCHEMA})
 
     mode, chosen, reuse = "full", set(units), None
@@ -150,7 +151,8 @@ def build(repo, rules_repo, event_name, event, env, api, selector=SELECTOR):
 
     plan = {
         "schema": SCHEMA, "mode": mode, "reason": reason, "event": event_name, "tree": tree, "key": key,
-        "digest": proof, "all": sorted(units), "groups": groups, "reuse_run": reuse,
+        "digest": proof,
+        "total": len(units), "inventory": digest(sorted(units)), "groups": groups, "reuse_run": reuse,
     }
     if len(canonical(plan)) > MAX_PLAN_BYTES:
         raise RulesError("plan is too large; use fewer or shorter unit ids")

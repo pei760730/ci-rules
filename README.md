@@ -10,7 +10,7 @@ Reusable CI workflows and generic test orchestration rules.
 | --- | --- |
 | Draft PR | 不跑 |
 | PR → `main` | 全部測試 |
-| PR → `next` | 小測試全部；長測試保守挑選，有任何疑問就全跑 |
+| PR → `next` | v1 全部測試（尚無 selector，見下方） |
 | push 到 `main`／`next`（合併後） | 內容相同且查得到可信的完整成功證據才省略，否則全部 |
 | 其他事件或其他 base | 全部測試 |
 | `pull_request_target`、`workflow_run` 等特權觸發 | 拒絕執行 |
@@ -18,7 +18,8 @@ Reusable CI workflows and generic test orchestration rules.
 - 同一 PR 的新推送會取消舊的執行；其他事件互不取消。
 - 完整模式沒有任何篩選輸入，gate 會再核對一次「跑過的＝全部」。
 - 只有每個項目都明確回報 `passed` 才算通過。略過、取消、缺結果、零測試都不算。
-- 相對於 base，既有項目不可移除、不可由 `small` 改成 `long`、不可拿掉報告、不可放寬略過數。
+- 測試檔由 git 追蹤的檔案依樣式展開，同樣內容必得同樣結果。新增的測試檔會自動納入；若沒有任何項目涵蓋它，直接失敗並列出檔名。
+- 相對於 base，既有項目不可移除、不可由 `small` 改成 `long`、不可拿掉報告、不可放寬略過數，樣式也不可縮小。
 - 歷史紀錄只存在呼叫端 repo 的 artifact，只能用來排序、分組，或把上次失敗的項目加回來。
 
 ## 使用方式
@@ -37,27 +38,39 @@ PR 若從 `next` 改指向 `main`，需要新推送或重開 PR 才會產生 `ga
 
 | 輸入 | 預設 | 說明 |
 | --- | --- | --- |
-| `max-groups` | `2` | 平行測試 job 上限（1–20），越多越耗分鐘數 |
-| `timeout-minutes` | `30` | 每個測試 job 的時限 |
+| `max-groups` | `1` | `1` 用單一 job；`2`–`20` 是平行測試 job 上限 |
+| `timeout-minutes` | `30` | 每個測試 job 的時限（單一 job 時含判斷與核對） |
 | `python-version`／`node-version` | 空 | 留空就用 runner 內建版本 |
+
+| 情況 | `max-groups: 1` | 分組（實際 N 組） |
+| --- | --- | --- |
+| 要跑測試 | 1 個 job | N + 2 個 job（判斷、N 組測試、核對） |
+| 合併後內容相同且有證據 | 1 個 job | 1 個 job |
+| Draft | 0 | 0 |
+
+測試跑在 `ubuntu-24.04`；分組時的判斷與核對跑在 `ubuntu-slim`。
 
 ### Manifest
 
-`setup` 是每組測試前依序執行的指令。`units` 是**全部**測試的清單：
+`setup` 是測試前依序執行的指令。`inventory` 是「哪些檔案算測試檔」的樣式，請寫寬一點，它負責抓出漏掉的檔案。`units` 是**全部**測試的清單：
 
 | 欄位 | 必填 | 說明 |
 | --- | --- | --- |
 | `id` | 是 | 英數與 `._/-` |
-| `kind` | 是 | `small` 一定跑；`long` 在 PR → `next` 可被挑選 |
+| `kind` | 是 | `small` 一定跑；`long` 日後可被挑選 |
 | `command` | 是 | 參數陣列，不經 shell |
-| `report` | 否 | 指令產生的 JUnit XML。沒有它仍可通過，但不能成為省略重測的證據 |
-| `max_skips` | 否 | 允許略過的測試數，預設 `0`；有任何略過就不會成為證據 |
-| `timeout_minutes` | 否 | `small` 預設 10，`long` 預設 30 |
+| `files` | 否 | 檔案樣式。`command` 需有一個 `{files}`（一次帶入全部檔案）或 `{file}`（每個檔案各成一個項目，可分到不同組） |
+| `covers` | 否 | 指令自己會找測試檔時，用樣式宣告它涵蓋哪些檔案；與 `files` 擇一 |
+| `report` | 否 | 指令產生的 JUnit XML，可在 `command` 用 `{report}` 帶入；用 `{file}` 時每個檔案會有各自的檔名。沒有它仍可通過，但不能成為省略重測的證據 |
+| `max_skips` | 否 | 每個項目允許略過的測試數，預設 `0`；有任何略過就不會成為證據 |
+| `timeout_minutes` | 否 | 每個項目的時限，`small` 預設 10，`long` 預設 30 |
 | `hints` | 否 | 原樣交給 selector 的資料 |
 
-## Selector 介面
+樣式支援 `*`、`?`（不跨資料夾）與 `**`（跨任意層）。樣式沒有對到任何檔案、或 `inventory` 內有檔案沒被任何 `files`／`covers` 涵蓋，都視為錯誤：這時「全跑」其實會漏測，所以不放行。`covers` 是呼叫端的宣告，指令是否真的跑到那些檔案無法代為驗證；能用 `files` 就用 `files`。
 
-`rules/selector.py` 尚未收錄，因此 PR → `next` 目前一律全跑（`selector_unavailable`）。放入該檔即啟用，不必改 workflow。
+## Selector 介面（v1 不含）
+
+v1 不收錄 selector，PR → `next` 一律全跑（`selector_unavailable`）。以下是預留給後續版本 `rules/selector.py` 的介面。
 
 以 `python3 -I rules/selector.py` 執行：stdin 收 request、stdout 回 response，60 秒內以 0 結束。它拿不到 token，也看不到呼叫端的 checkout。
 
@@ -93,7 +106,7 @@ PR 若從 `next` 改指向 `main`，需要新推送或重開 PR 才會產生 `ga
 
 查不到、權限不足或格式不符，一律重測。
 
-能推送本 repo 分支的人屬於信任範圍：他們可以改寫 workflow，這套規則無法防止。整份 workflow 被刪除時，也只能靠分支保護擋下。
+能推送呼叫端 repo 分支的人屬於信任範圍：他們可以改寫 workflow，這套規則無法防止。單一 job 時，測試與核對在同一台機器上，也適用這個前提；fork 的執行永遠不會被當成證據。整份 workflow 被刪除時，也只能靠分支保護擋下。
 
 ## 版本
 

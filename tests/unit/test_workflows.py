@@ -11,6 +11,11 @@ WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml")) + [ROOT / "exampl
 SHARED = (ROOT / ".github/workflows/test-rules.yml").read_text()
 
 
+def split_jobs():
+    parts = re.split(r"(?m)^  ([a-z]+):\n", SHARED.split("\njobs:\n")[1])
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
 class Workflows(unittest.TestCase):
     def test_read_only_and_no_secrets_or_privileged_triggers(self):
         for path in WORKFLOWS:
@@ -36,20 +41,42 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("${{", line)
                 self.assertNotIn(line, ("|", ">", "|-", ">-"))
 
-    def test_token_only_reaches_the_plan_job(self):
-        plan, rest = SHARED.split("\n  tests:\n")
-        self.assertEqual(plan.count("github.token"), 1)
-        self.assertNotIn("github.token", rest)
-        self.assertNotIn("actions: read", rest)
+    def test_token_only_reaches_plan_steps(self):
+        jobs = split_jobs()
+        for name, count in (("plan", 1), ("tests", 0), ("gate", 1)):
+            self.assertEqual(jobs[name].count("github.token"), count)
+        self.assertNotIn("actions: read", jobs["tests"])
+        for step in re.split(r"(?m)^      - ", SHARED):
+            if "github.token" in step:
+                self.assertEqual(re.findall(r"run: (.*)", step), [
+                    "/usr/bin/python3 -I shared/rules/cli.py plan caller shared"
+                ])
 
     def test_drafts_are_skipped_and_gate_always_reports(self):
-        self.assertIn("if: github.event.pull_request.draft != true", SHARED)
-        self.assertIn("if: always() && github.event.pull_request.draft != true", SHARED)
+        self.assertEqual(SHARED.count("github.event.pull_request.draft != true"), 2)
+        self.assertIn("if: always() && github.event.pull_request.draft != true", split_jobs()["gate"])
         self.assertIn("name: gate-${{ github.base_ref || github.ref_name }}", SHARED)
 
     def test_only_pull_requests_cancel(self):
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", SHARED)
         self.assertIn("github.event.pull_request.number || github.run_id", SHARED)
+
+    def test_single_job_layout_has_no_other_job(self):
+        jobs = split_jobs()
+        self.assertEqual(list(jobs), ["plan", "tests", "gate"])
+        self.assertIn("if: inputs.max-groups != 1 && ", jobs["plan"])
+        # A skipped plan skips tests: `if` without a status function implies success().
+        self.assertRegex(jobs["tests"], r"needs: plan\n    if: needs\.plan\.outputs\.mode != 'reuse'\n")
+        self.assertIn("default: 1\n", SHARED)
+        # The verdict job may only disappear after a finished plan proved identical content.
+        self.assertRegex(jobs["gate"], r"if: always\(\) && [^\n|]* && needs\.plan\.outputs\.mode != 'reuse'\n")
+
+    def test_only_standard_runners(self):
+        for path in WORKFLOWS:
+            for runner in re.findall(r"runs-on: (.*)", path.read_text()):
+                self.assertIn(runner, {
+                    "ubuntu-24.04", "ubuntu-slim", "${{ inputs.max-groups == 1 && 'ubuntu-24.04' || 'ubuntu-slim' }}",
+                })
 
     def test_no_input_can_filter_tests(self):
         inputs = SHARED.split("    inputs:\n")[1].split("\npermissions:")[0]
@@ -60,7 +87,7 @@ class Workflows(unittest.TestCase):
 
     def test_evidence_name_matches_the_reader(self):
         expected = github_api.evidence_step_name(
-            "${{ needs.plan.outputs.tree }}", "${{ needs.plan.outputs.digest }}"
+            "${{ steps.gate.outputs.tree }}", "${{ steps.gate.outputs.digest }}"
         )
         self.assertIn(f"- name: {expected}\n        if: steps.gate.outputs.complete == 'true'", SHARED)
 
@@ -71,4 +98,6 @@ class Workflows(unittest.TestCase):
 
     def test_example_and_own_manifest_are_valid(self):
         manifest.parse((ROOT / "examples/test-rules.json").read_bytes())
-        manifest.parse((ROOT / manifest.PATH).read_bytes())
+        own = manifest.parse((ROOT / manifest.PATH).read_bytes())
+        files = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "tests").rglob("*.py"))
+        manifest.expand(own, files)

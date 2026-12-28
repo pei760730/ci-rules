@@ -1,5 +1,5 @@
 """The verdict. Only an explicit pass for every planned unit is a pass."""
-from common import SCHEMA, parse_json
+from common import SCHEMA, digest, parse_json
 
 MODES = {"full", "selected", "reuse"}
 
@@ -17,16 +17,16 @@ def evaluate(plan_text, plan_result, tests_result, directory):
     `complete` means full mode with zero skips proven by a report for every unit.
     Only that may later spare a retest.
     """
-    failed = {"ok": False, "complete": False, "messages": [], "history": None}
+    failed = {"ok": False, "complete": False, "messages": [], "history": None, "tree": "", "digest": "", "key": ""}
     if plan_result != "success":
         return {**failed, "messages": [f"plan job result: {plan_result or 'unknown'}"]}
     try:
         plan = parse_json(plan_text)
-        mode, groups, everything = plan["mode"], plan["groups"], plan["all"]
+        mode, groups, total = plan["mode"], plan["groups"], plan["total"]
         planned = [name for group in groups for name in group]
         if plan["schema"] != SCHEMA or mode not in MODES:
             raise ValueError("unsupported plan")
-        if len(planned) != len(set(planned)) or not set(planned) <= set(everything) or not everything:
+        if type(total) is not int or total < 1 or len(planned) > total or len(planned) != len(set(planned)):
             raise ValueError("inconsistent plan")
     except (ValueError, KeyError, TypeError) as error:
         return {**failed, "messages": [f"unusable plan: {type(error).__name__}"]}
@@ -35,7 +35,7 @@ def evaluate(plan_text, plan_result, tests_result, directory):
         ok = tests_result == "skipped" and not planned and type(plan["reuse_run"]) is int and plan["event"] == "push"
         text = f"same content was fully tested in run {plan['reuse_run']}" if ok else "inconsistent reuse plan"
         return {**failed, "ok": ok, "messages": [text]}
-    if not planned or (mode == "full" and set(planned) != set(everything)):
+    if not planned or (mode == "full" and digest(sorted(planned)) != plan["inventory"]):
         return {**failed, "messages": ["plan does not cover every required unit"]}
 
     messages, history, complete = [], {}, mode == "full"
@@ -64,5 +64,6 @@ def evaluate(plan_text, plan_result, tests_result, directory):
     ok = not messages
     return {
         "ok": ok, "complete": ok and complete, "messages": messages or [f"{len(planned)} unit(s) passed"],
-        "history": {"schema": SCHEMA, "units": history},
+        "history": {"schema": SCHEMA, "units": history}, "tree": plan["tree"], "digest": plan["digest"],
+        "key": plan["key"],
     }

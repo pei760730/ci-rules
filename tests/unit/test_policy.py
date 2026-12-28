@@ -116,22 +116,106 @@ class Manifest(unittest.TestCase):
             manifest_bytes(unit("a", ["x"])), manifest_bytes(unit("a b")), manifest_bytes(unit("$(x)")),
             manifest_bytes(unit("a\n")), manifest_bytes(unit("a", skip=True)), manifest_bytes(unit("a"), only=["a"]),
             manifest_bytes({"id": "a", "kind": "small"}), manifest_bytes({**unit("a"), "command": "true"}),
-            manifest_bytes({**unit("a"), "command": []}), manifest_bytes(unit("a", report="../x")),
+            manifest_bytes({**unit("a"), "command": []}), manifest_bytes(unit("a"), inventory=[]), manifest_bytes(unit("a", report="../x")),
             manifest_bytes(unit("a", report="/x")), manifest_bytes(unit("a", report=".git/config")),
-            manifest_bytes(unit("a", report="r"), unit("b", report="r")), manifest_bytes(unit("a", max_skips=True)),
+            manifest_bytes(unit("a", max_skips=True)),
             manifest_bytes(unit("a", max_skips=-1)), manifest_bytes(unit("a", timeout_minutes=0)),
-            json.dumps({"schema": 2, "units": [unit("a")]}).encode(),
+            json.dumps({"schema": 2, "inventory": ["t"], "units": [unit("a")]}).encode(),
+            json.dumps({"schema": 1, "units": [unit("a")]}).encode(),
+            manifest_bytes(unit("a", files=["t"])), manifest_bytes(unit("a", command=["x", "{files}"])),
+            manifest_bytes(unit("a", files=["t"], command=["x", "{file}", "{files}"])),
+            manifest_bytes(unit("a", files=["t"], covers=["t"], command=["x", "{file}"])),
+            manifest_bytes(unit("a", files=["t"], command=["x", "{file}"], report="r")),
+            manifest_bytes(unit("a", command=["x", "--out={report}"])),
+            *(manifest_bytes(unit("a", covers=[p])) for p in (
+                "", "/t", "../t", "a//b", "a/./b", "a**", "**/**/t", "[ab]", "{a,b}", "!t", "a\\b", "a\n", 1)),
         ]
         for raw in bad:
             with self.subTest(raw=raw[:80]), self.assertRaises(RulesError):
                 manifest.parse(raw)
 
     def test_reductions(self):
+        tracked = ["tests/a", "tests/b", "x/c"]
         base = manifest.parse(manifest_bytes(unit("a", report="r"), unit("b")))
         same = manifest.parse(manifest_bytes(unit("a", report="r2"), unit("b"), unit("c", "long")))
-        self.assertEqual(manifest.reductions(base, same), [])
+        self.assertEqual(manifest.reductions(base, same, tracked), [])
         for head in (
             manifest_bytes(unit("a", report="r")), manifest_bytes(unit("a", report="r"), unit("b", "long")),
             manifest_bytes(unit("a"), unit("b")), manifest_bytes(unit("a", report="r", max_skips=1), unit("b")),
         ):
-            self.assertEqual(len(manifest.reductions(base, manifest.parse(head))), 1)
+            self.assertEqual(len(manifest.reductions(base, manifest.parse(head), tracked)), 1)
+
+    def test_pattern_reductions(self):
+        tracked = ["tests/a", "tests/b", "x/c"]
+
+        def declared(inventory, covers, **extra):
+            return manifest.parse(manifest_bytes(unit("a", covers=covers, **extra), inventory=inventory))
+
+        base = declared(["tests/*"], ["tests/*"])
+        self.assertEqual(manifest.reductions(base, declared(["**/*"], ["tests/a", "tests/b"]), tracked), [])
+        self.assertEqual(len(manifest.reductions(base, declared(["tests/a"], ["tests/*"]), tracked)), 1)
+        self.assertEqual(len(manifest.reductions(base, declared(["tests/*"], ["tests/a"]), tracked)), 1)
+        expanded = manifest.parse(manifest_bytes(unit("a", files=["tests/*"], command=["x", "{file}"])))
+        self.assertEqual(len(manifest.reductions(expanded, base, tracked)), 1)
+
+
+class Expansion(unittest.TestCase):
+    TRACKED = sorted(["tests/a.test.js", "tests/deep/er/b.test.js", "tests/helper.js", "src/a.js", "-x.test.js"])
+
+    def expand(self, *units, tracked=None, inventory=("**/*.test.js",)):
+        declared = manifest.parse(manifest_bytes(*units, inventory=list(inventory)))
+        return manifest.expand(declared, self.TRACKED if tracked is None else tracked)
+
+    def test_patterns(self):
+        for pattern, expected in (
+            ("tests/*.js", {"tests/a.test.js", "tests/helper.js"}), ("**/b.test.js", {"tests/deep/er/b.test.js"}),
+            ("tests/**/*.test.js", {"tests/a.test.js", "tests/deep/er/b.test.js"}),
+            ("tests/**", {"tests/a.test.js", "tests/deep/er/b.test.js", "tests/helper.js"}),
+            ("src/?.js", {"src/a.js"}), ("src/a?js", {"src/a.js"}), ("a.js", set()), ("src", set()),
+            ("*.js", {"-x.test.js"}), ("tests/a.test.j", set()),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(manifest.match([pattern], self.TRACKED), expected)
+
+    def test_one_command_for_all_files(self):
+        units = self.expand(unit("u", files=["**/*.test.js"], command=["run", "{files}", "-v"]))
+        self.assertEqual(
+            units["u"]["command"], ["run", "./-x.test.js", "tests/a.test.js", "tests/deep/er/b.test.js", "-v"]
+        )
+
+    def test_one_unit_per_file(self):
+        spec = unit("u", files=["**/*.test.js"], command=["run", "--out={report}", "{file}"], report="out/r.xml")
+        units = self.expand(spec)
+        self.assertEqual(len(units), 3)
+        self.assertEqual(len({u["report"] for u in units.values()}), 3)
+        for name, value in units.items():
+            self.assertRegex(name, r"^u#[0-9a-f]{12}$")
+            self.assertRegex(value["report"], r"^out/r-[0-9a-f]{12}\.xml$")
+            self.assertEqual(value["command"][1], f"--out={value['report']}")
+        self.assertEqual(units, self.expand(spec, tracked=self.TRACKED))
+
+    def test_new_test_file_is_picked_up_or_refused(self):
+        spec = unit("u", files=["**/*.test.js"], command=["run", "{file}"])
+        self.assertEqual(len(self.expand(spec, tracked=[*self.TRACKED, "other/new.test.js"])), 4)
+        narrow = unit("u", files=["*.test.js", "tests/**/*.test.js"], command=["run", "{file}"])
+        self.assertEqual(len(self.expand(narrow)), 3)
+        with self.assertRaisesRegex(RulesError, "other/new.test.js"):
+            self.expand(narrow, tracked=[*self.TRACKED, "other/new.test.js"])
+
+    def test_covers_claims_files_for_commands_that_discover_themselves(self):
+        self.assertEqual(self.expand(unit("u", covers=["**/*.test.js"]))["u"]["command"], ["true"])
+        with self.assertRaises(RulesError):
+            self.expand(unit("u"))
+
+    def test_patterns_without_a_match_are_refused(self):
+        good = unit("u", covers=["**/*.test.js"])
+        for units, inventory in (([good, unit("v", covers=["gone/*"])], ["**/*.test.js"]), ([good], ["gone/*"])):
+            with self.assertRaises(RulesError):
+                self.expand(*units, inventory=inventory)
+
+    def test_limits_and_shared_reports(self):
+        many = [f"t/{i}.test.js" for i in range(manifest.MAX_UNITS + 1)]
+        with self.assertRaises(RulesError):
+            self.expand(unit("u", files=["t/*"], command=["x", "{file}"]), tracked=many)
+        with self.assertRaises(RulesError):
+            self.expand(unit("u", covers=["**/*.test.js"], report="r"), unit("v", report="r"))

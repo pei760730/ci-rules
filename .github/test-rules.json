@@ -1,16 +1,19 @@
 {
   "schema": 1,
+  "inventory": ["tests/**/test_*.py"],
   "units": [
     {
       "id": "unit",
       "kind": "small",
-      "command": ["python3", "tests/run_with_report.py", "tests/unit", "reports/unit.xml"],
+      "files": ["tests/unit/test_*.py"],
+      "command": ["python3", "tests/run_with_report.py", "{report}", "{files}"],
       "report": "reports/unit.xml"
     },
     {
       "id": "e2e",
       "kind": "long",
-      "command": ["python3", "tests/run_with_report.py", "tests/e2e", "reports/e2e.xml"],
+      "files": ["tests/e2e/test_*.py"],
+      "command": ["python3", "tests/run_with_report.py", "{report}", "{file}"],
       "report": "reports/e2e.xml"
     }
   ]

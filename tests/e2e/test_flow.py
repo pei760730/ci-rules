@@ -38,7 +38,7 @@ def reported(name, kind="small", **extra):
             "report": f"{name}.xml", **extra}
 
 
-UNITS = [reported("s1"), reported("s2"), reported("la", "long", hints={"path": "src/a"}),
+UNITS = [reported("s1", covers=["tests/*"]), reported("s2"), reported("la", "long", hints={"path": "src/a"}),
          reported("lb", "long", hints={"path": "src/b"})]
 
 
@@ -82,7 +82,7 @@ class Flow(unittest.TestCase):
         shutil.copytree(RULES, self.shared.path / "rules", ignore=shutil.ignore_patterns("__pycache__", "selector.py"))
         self.shared.commit({})
         self.repo = Repo(self.root / "caller")
-        self.repo.commit({MANIFEST: manifest_bytes(*UNITS), "src/a.py": "1", "src/b.py": "1", "README": "x"})
+        self.repo.commit({MANIFEST: manifest_bytes(*UNITS), "src/a.py": "1", "src/b.py": "1", "tests/t": "x"})
         self.repo.git("branch", "next")
 
     def add_selector(self, source=SELECTOR):
@@ -128,7 +128,8 @@ class Flow(unittest.TestCase):
             "gate", results, history, TEST_RULES_PLAN=json.dumps(plan), TEST_RULES_PLAN_RESULT="success",
             TEST_RULES_TESTS_RESULT=outcome, GITHUB_EVENT_NAME=event,
         )
-        return done.returncode, values
+        self.outputs = values
+        return done.returncode, values["complete"]
 
     def units(self, plan):
         return sorted(name for group in plan["groups"] for name in group)
@@ -144,7 +145,7 @@ class Flow(unittest.TestCase):
         self.add_selector()
         plan = self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"}))
         self.expect_full(plan, "pr_to_main")
-        self.assertEqual(self.finish(plan), (0, {"complete": "true"}))
+        self.assertEqual(self.finish(plan), (0, "true"))
 
     def test_draft_is_never_planned(self):
         event = self.repo.pull_request({"src/a.py": "2"})
@@ -167,7 +168,7 @@ class Flow(unittest.TestCase):
         self.add_selector()
         plan = self.plan("pull_request", self.repo.pull_request({"src/a.py": "2"}, "next"))
         self.assertEqual((plan["mode"], self.units(plan)), ("selected", ["la", "s1", "s2"]))
-        self.assertEqual(self.finish(plan), (0, {"complete": "false"}))
+        self.assertEqual(self.finish(plan), (0, "false"))
 
     def test_next_falls_back_to_full(self):
         self.add_selector()
@@ -210,8 +211,38 @@ class Flow(unittest.TestCase):
     def test_push_that_reduces_tests_is_refused(self):
         self.repo.git("checkout", "-q", "main")
         before = self.repo.git("rev-parse", "HEAD")
-        self.repo.commit({MANIFEST: manifest_bytes(*UNITS[1:])})
+        self.repo.commit({MANIFEST: manifest_bytes(*UNITS[:-1])})
         self.assertIsNone(self.plan("push", {"ref": "refs/heads/main", "before": before}))
+
+    def test_new_test_file_runs_or_blocks(self):
+        per_file = {"id": "f", "kind": "small", "files": ["suite/*"], "command": ["test", "-f", "{file}"]}
+        body = manifest_bytes(*UNITS, per_file, inventory=["tests/*", "**/*.test"])
+        self.repo.git("checkout", "-q", "main")
+        self.repo.commit({MANIFEST: body, "suite/one.test": "", "suite/two $(x).test": ""})
+        plan = self.plan("pull_request", self.repo.pull_request({"suite/three.test": ""}))
+        self.assertEqual((plan["total"], len(self.units(plan))), (7, 7))
+        self.assertEqual(self.finish(plan)[0], 0)
+        self.assertIsNone(self.plan("pull_request", self.repo.pull_request({"elsewhere/new.test": ""})))
+        self.assertIn("not run by any unit", self.last.stderr)
+
+    def test_untracked_files_do_not_influence_the_plan(self):
+        event = self.repo.pull_request({"src/a.py": "2"})
+        before = self.plan("pull_request", event)
+        (self.repo.path / "tests/generated").write_text("")
+        self.assertEqual(self.plan("pull_request", event), before)
+
+    def test_single_group_holds_everything(self):
+        event = self.repo.pull_request({"src/a.py": "2"})
+        plan = self.plan("pull_request", event, TEST_RULES_MAX_GROUPS="1")
+        self.assertEqual(len(plan["groups"]), 1)
+        self.assertEqual(self.finish(plan), (0, "true"))
+        self.assertEqual((self.outputs["tree"], self.outputs["digest"]), (plan["tree"], plan["digest"]))
+
+    def test_evidence_is_shared_between_layouts_but_history_is_not(self):
+        event = self.repo.pull_request({"src/a.py": "2"})
+        one, two = (self.plan("pull_request", event, TEST_RULES_MAX_GROUPS=n) for n in "12")
+        self.assertEqual(one["digest"], two["digest"])
+        self.assertNotEqual(one["key"], two["key"])
 
     def test_tests_can_be_added(self):
         event = self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, unit("new"))}, "next")
@@ -247,7 +278,7 @@ class Flow(unittest.TestCase):
         self.publish_evidence(self.merged())
         plan = self.push()
         self.assertEqual((plan["mode"], plan["reuse_run"], plan["groups"]), ("reuse", 5, []))
-        self.assertEqual(self.finish(plan, "push"), (0, {"complete": "false"}))
+        self.assertEqual(self.finish(plan, "push"), (0, "false"))
         self.assertEqual(self.finish(plan, "push", tests="cancelled")[0], 1)
 
     def test_retested_without_trusted_evidence(self):
@@ -295,14 +326,14 @@ class Flow(unittest.TestCase):
     def test_failure_blocks_and_is_recorded(self):
         units = [*UNITS, unit("bad", command=["false"])]
         plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*units)}))
-        self.assertEqual(self.finish(plan), (1, {"complete": "false"}))
+        self.assertEqual(self.finish(plan), (1, "false"))
         history = json.loads((self.root / "history/history.json").read_text())
         self.assertFalse(history["units"]["bad"]["passed"])
         self.assertEqual(len(history["units"]), 5)
 
     def test_unit_without_report_passes_but_gives_no_evidence(self):
         plan = self.plan("pull_request", self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, unit("plain"))}))
-        self.assertEqual(self.finish(plan), (0, {"complete": "false"}))
+        self.assertEqual(self.finish(plan), (0, "false"))
 
     def test_failed_setup_blocks(self):
         event = self.repo.pull_request({MANIFEST: manifest_bytes(*UNITS, setup=[["false"]])})

@@ -1,20 +1,29 @@
 {
   "schema": 1,
-  "setup": [["python3", "-m", "pip", "install", "-r", "requirements-dev.txt"]],
+  "setup": [["npm", "ci"]],
+  "inventory": ["**/*.test.mjs", "**/test_*.py"],
   "units": [
     {
       "id": "unit",
       "kind": "small",
-      "command": ["python3", "-m", "pytest", "tests/unit", "--junitxml=reports/unit.xml"],
-      "report": "reports/unit.xml"
+      "files": ["tests/unit/**/*.test.mjs"],
+      "command": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "{files}"],
+      "report": "unit.xml"
     },
     {
       "id": "browser",
       "kind": "long",
-      "command": ["python3", "-m", "pytest", "tests/browser", "--junitxml=reports/browser.xml"],
-      "report": "reports/browser.xml",
-      "timeout_minutes": 20,
-      "hints": {"paths": ["web/", "tests/browser/"]}
+      "files": ["tests/browser/**/*.test.mjs"],
+      "command": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "{file}"],
+      "report": "browser.xml",
+      "timeout_minutes": 20
+    },
+    {
+      "id": "python",
+      "kind": "small",
+      "covers": ["tools/**/test_*.py"],
+      "command": ["python3", "-m", "pytest", "tools", "--junitxml={report}"],
+      "report": "python.xml"
     }
   ]
 }

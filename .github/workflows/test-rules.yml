@@ -4,9 +4,11 @@ on:
   workflow_call:
     inputs:
       max-groups:
-        description: Upper bound of parallel test jobs (1..20). More groups cost more runner minutes.
+        description: >-
+          1 keeps planning, tests and verdict in a single job. 2..20 is the upper bound of parallel
+          test jobs, plus one planning and one verdict job on a small runner.
         type: number
-        default: 2
+        default: 1
       timeout-minutes:
         description: Time limit of each test job.
         type: number
@@ -25,14 +27,15 @@ permissions: {}
 # A new push to the same pull request cancels the older run. Other events never cancel each other.
 concurrency:
   group: >-
-    test-rules-${{ github.workflow_ref }}-${{ inputs.python-version }}-${{ inputs.node-version }}-${{
+    test-rules-${{ github.workflow_ref }}-${{ inputs.max-groups }}-${{ inputs.python-version }}-${{ inputs.node-version }}-${{
     github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # plan and tests exist only for grouped runs; with max-groups 1 the gate job does everything.
   plan:
-    if: github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
+    if: inputs.max-groups != 1 && github.event.pull_request.draft != true
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: read # read the calling repository
@@ -41,8 +44,6 @@ jobs:
       plan: ${{ steps.plan.outputs.plan }}
       mode: ${{ steps.plan.outputs.mode }}
       groups: ${{ steps.plan.outputs.groups }}
-      tree: ${{ steps.plan.outputs.tree }}
-      digest: ${{ steps.plan.outputs.digest }}
       key: ${{ steps.plan.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +64,7 @@ jobs:
           TEST_RULES_MAX_GROUPS: ${{ inputs.max-groups }}
           TEST_RULES_PYTHON_VERSION: ${{ inputs.python-version }}
           TEST_RULES_NODE_VERSION: ${{ inputs.node-version }}
-        run: python3 -I shared/rules/cli.py plan caller shared
+        run: /usr/bin/python3 -I shared/rules/cli.py plan caller shared
 
   tests:
     needs: plan
@@ -111,16 +112,19 @@ jobs:
           overwrite: true
           retention-days: 3
 
+
   gate:
     # The base is part of the name, so a check earned on next never satisfies main after a retarget.
     name: gate-${{ github.base_ref || github.ref_name }}
     needs: [plan, tests]
     # always(): a skipped required check counts as success on GitHub, so this must run and fail instead.
-    if: always() && github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Only a finished plan that proved identical content, possible on push alone, needs no verdict job.
+    if: always() && github.event.pull_request.draft != true && needs.plan.outputs.mode != 'reuse'
+    runs-on: ${{ inputs.max-groups == 1 && 'ubuntu-24.04' || 'ubuntu-slim' }}
+    timeout-minutes: ${{ inputs.max-groups == 1 && inputs.timeout-minutes || 10 }}
     permissions:
-      contents: read
+      contents: read # read the calling repository
+      actions: read # single job: look up earlier runs and history of the calling repository
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,28 +132,64 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: shared
           persist-credentials: false
-      - if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'reuse'
+
+      # Single job: plan and run here.
+      - if: inputs.max-groups == 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: caller
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        if: inputs.max-groups == 1
+        env:
+          TEST_RULES_TOKEN: ${{ github.token }}
+          TEST_RULES_MAX_GROUPS: ${{ inputs.max-groups }}
+          TEST_RULES_PYTHON_VERSION: ${{ inputs.python-version }}
+          TEST_RULES_NODE_VERSION: ${{ inputs.node-version }}
+        run: /usr/bin/python3 -I shared/rules/cli.py plan caller shared
+      - if: inputs.max-groups == 1 && steps.plan.outputs.mode != 'reuse' && inputs.python-version != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+      - if: inputs.max-groups == 1 && steps.plan.outputs.mode != 'reuse' && inputs.node-version != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
+      - id: run
+        if: inputs.max-groups == 1 && steps.plan.outputs.mode != 'reuse'
+        env:
+          TEST_RULES_PLAN: ${{ steps.plan.outputs.plan }}
+          TEST_RULES_GROUP: 0
+        run: /usr/bin/python3 -I shared/rules/cli.py run caller results
+
+      # Grouped: collect what the test jobs recorded.
+      - if: inputs.max-groups != 1 && needs.plan.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: test-rules-results-${{ needs.plan.outputs.key }}-*
           path: results
           merge-multiple: true
+
       - id: gate
+        if: always()
         env:
-          TEST_RULES_PLAN: ${{ needs.plan.outputs.plan }}
-          TEST_RULES_PLAN_RESULT: ${{ needs.plan.result }}
-          TEST_RULES_TESTS_RESULT: ${{ needs.tests.result }}
-        run: python3 -I shared/rules/cli.py gate results history
-      - if: always() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'reuse'
+          TEST_RULES_PLAN: ${{ inputs.max-groups == 1 && steps.plan.outputs.plan || needs.plan.outputs.plan }}
+          TEST_RULES_PLAN_RESULT: ${{ inputs.max-groups == 1 && steps.plan.outcome || needs.plan.result }}
+          TEST_RULES_TESTS_RESULT: ${{ inputs.max-groups == 1 && steps.run.outcome || needs.tests.result }}
+        run: /usr/bin/python3 -I shared/rules/cli.py gate results history
+      - if: always() && steps.gate.outputs.key != ''
         continue-on-error: true # history is only a scheduling hint
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-rules-history-${{ needs.plan.outputs.key }}
+          name: test-rules-history-${{ steps.gate.outputs.key }}
           path: history/history.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
       # The recorded name and conclusion of this step are the only accepted proof of a full pass.
-      - name: full-evidence tree=${{ needs.plan.outputs.tree }} digest=${{ needs.plan.outputs.digest }}
+      - name: full-evidence tree=${{ steps.gate.outputs.tree }} digest=${{ steps.gate.outputs.digest }}
         if: steps.gate.outputs.complete == 'true'
         run: echo "Recorded."

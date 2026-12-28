@@ -101,6 +101,7 @@ def run_group(repo, plan, index):
     if tree_id(repo) != plan["tree"]:
         raise RulesError("checked-out content is not the planned content")
     current = manifest.parse(manifest.read(repo, "HEAD") or b"")
+    units = manifest.expand(current, manifest.tracked_files(repo))
     names = plan["groups"][index]
     env = child_env(os.environ)
     root = Path(repo).resolve()
@@ -116,9 +117,11 @@ def run_group(repo, plan, index):
         if not ready:
             results.append({"id": name, "status": "setup_failed", "seconds": 0.0, "tests": None, "skipped": None})
             continue
-        guard = _mute(name)
-        result = run_unit(current["units"][name], root, env)
-        _unmute(guard, name, result["status"])
+        unit = units[name]
+        label = f"{name} {ascii(unit['files'][0])}" if len(unit["files"]) == 1 else name
+        guard = _mute(label)
+        result = run_unit(unit, root, env)
+        _unmute(guard, label, result["status"])
         results.append(result)
     return {"schema": SCHEMA, "digest": plan["digest"], "tree": plan["tree"], "group": index, "units": results}
 

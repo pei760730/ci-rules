@@ -11,6 +11,7 @@ from tests.support import manifest_bytes, unit
 import gate
 import manifest
 import runner
+from common import digest
 
 PASS = '<testsuite><testcase name="a"/></testsuite>'
 
@@ -84,7 +85,7 @@ class Gate(unittest.TestCase):
         self.root = Path(folder.name)
         self.plan = {
             "schema": 1, "mode": "full", "event": "pull_request", "tree": "t", "digest": "d", "reuse_run": None,
-            "all": ["a", "b"], "groups": [["a"], ["b"]],
+            "total": 2, "inventory": digest(["a", "b"]), "key": "k", "groups": [["a"], ["b"]],
         }
 
     def write(self, index, name, status="passed", tests=1, skipped=0, **changes):
@@ -132,6 +133,11 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.verdict({**self.plan, "mode": "selected", "groups": [["a"]]}), (True, False))
         self.assertEqual(self.verdict({**self.plan, "mode": "selected", "groups": []}), (False, False))
 
+    def test_full_mode_cannot_swap_a_unit(self):
+        self.write(0, "a")
+        self.write(1, "z")
+        self.assertEqual(self.verdict({**self.plan, "groups": [["a"], ["z"]]}), (False, False))
+
     def test_reuse(self):
         plan = {**self.plan, "mode": "reuse", "groups": [], "reuse_run": 5, "event": "push"}
         self.assertEqual(self.verdict(plan, tests="skipped"), (True, False))
@@ -141,6 +147,6 @@ class Gate(unittest.TestCase):
 
     def test_unusable_plans(self):
         for text in ("", "{}", "[]", "null", json.dumps({**self.plan, "mode": "none"}),
-                     json.dumps({**self.plan, "all": [], "groups": []}),
+                     json.dumps({**self.plan, "total": 0, "groups": []}), json.dumps({**self.plan, "total": 1}),
                      json.dumps({**self.plan, "groups": [["a", "a"], ["b"]]})):
             self.assertFalse(gate.evaluate(text, "success", "success", self.root)["ok"])

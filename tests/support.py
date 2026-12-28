@@ -22,7 +22,7 @@ def unit(name, kind="small", **extra):
 
 
 def manifest_bytes(*units, **extra):
-    return json.dumps({"schema": 1, "units": list(units), **extra}).encode()
+    return json.dumps({"schema": 1, "inventory": ["tests/*"], "units": list(units), **extra}).encode()
 
 
 class Repo:

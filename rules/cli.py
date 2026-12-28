@@ -61,7 +61,7 @@ def plan_command(repo, rules_repo):
         groups=canonical(list(range(len(result["groups"])))),
     )
     count = sum(len(group) for group in result["groups"])
-    line = f"mode={result['mode']} reason={result['reason']} units={count}/{len(result['all'])} groups={len(result['groups'])}"
+    line = f"mode={result['mode']} reason={result['reason']} units={count}/{result['total']} groups={len(result['groups'])}"
     print(line)
     _append("GITHUB_STEP_SUMMARY", f"`{line}`\n")
     return 0
@@ -87,7 +87,7 @@ def gate_command(results, history):
     for message in verdict["messages"]:
         print(message)
     evidence = verdict["complete"] and os.environ["GITHUB_EVENT_NAME"] == "pull_request"
-    _outputs(complete="true" if evidence else "false")
+    _outputs(complete="true" if evidence else "false", tree=verdict["tree"], digest=verdict["digest"], key=verdict["key"])
     return 0 if verdict["ok"] else 1
 
 
