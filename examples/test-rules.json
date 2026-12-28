@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "setup": [["python3", "-m", "pip", "install", "-r", "requirements-dev.txt"]],
+  "units": [
+    {
+      "id": "unit",
+      "kind": "small",
+      "command": ["python3", "-m", "pytest", "tests/unit", "--junitxml=reports/unit.xml"],
+      "report": "reports/unit.xml"
+    },
+    {
+      "id": "browser",
+      "kind": "long",
+      "command": ["python3", "-m", "pytest", "tests/browser", "--junitxml=reports/browser.xml"],
+      "report": "reports/browser.xml",
+      "timeout_minutes": 20,
+      "hints": {"paths": ["web/", "tests/browser/"]}
+    }
+  ]
+}
