@@ -178,5 +178,7 @@ class Done(unittest.TestCase):
         self.assertEqual(self.record(""), "")
         self.assertEqual(self.record(NAME), "")
         self.assertEqual(self.record(name, self.root / "missing"), "")
+        (self.repo.path / "a").write_text("changed but not committed")
+        self.assertEqual(self.record(name), "")
         self.repo.commit({"a": "2"})
         self.assertEqual(self.record(name), "")

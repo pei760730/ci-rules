@@ -42,12 +42,19 @@ Reusable CI workflows and generic test orchestration rules.
 注意：
 
 - 條件要寫 `!= 'false'`，不要寫 `== 'true'`，這樣沒有答案時仍會測。
-- `actions/checkout` 用預設就好，不要加 `ref:`，測試前也不要自己合併或 rebase。`done` 會核對實際測的內容，不一致或沒有 checkout 就不留紀錄。
+- `actions/checkout` 用預設就好，不要加 `ref:`，測試前也不要自己合併或 rebase。`done` 會核對 checkout 的 commit 和檔案；不一致、測試改動了已追蹤的檔案，或沒有 checkout，就不留紀錄。
 - 多個 job 時，用一個 `ubuntu-slim` job 跑 `check`，測試 job 寫 `needs: check` 加 `if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.check.outputs.run != 'false' }}`。`done` 整個 workflow 只放一次，放在有 checkout 的測試 job 最後。這種寫法下 `check` 失敗擋不住其他 job，所以不要用在特權觸發。
-- 測試 job 被略過時，後面 `needs` 它的 job（例如部署）預設也會跟著被略過。這種 job 要寫 `if: ${{ !cancelled() && !failure() && github.event_name == 'push' }}`；要求每個 job 都 `success` 的總檢查，也要在 `run` 是 `false` 時接受 `skipped`。
+- 測試 job 被略過時，後面 `needs` 它的 job（例如部署）預設也會跟著被略過。它只能接受兩種結果：測試成功，或 `check` 說不用測而略過；逾時或取消都不行。有幾個測試 job 就重複幾次最後那組條件，要求全部成功的總檢查也用同一個判斷：
+
+  ```yaml
+  needs: [check, test]
+  if: >-
+    ${{ !cancelled() && github.event_name == 'push' && needs.check.result == 'success' &&
+    (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check.outputs.run == 'false')) }}
+  ```
 - PR 和 push 要跑一樣的測試。只在 push 才跑的檢查，不要接這個條件，因為 PR 那次沒跑過它。
 - Dependabot 的 PR 拿不到 secrets，它的通過不算數，合併後會照跑。
-- 不支援 `container:` job。
+- 只支援 Linux，不支援 `container:` job。Windows 測試放在另一個 job，由 Linux 的 `check` job 決定要不要跑。
 - 只跑了一部分測試時（例如只改文件），不要呼叫 `done`。
 - 結果會隨日期或外部服務改變的檢查，請另外用排程跑，不要靠合併後那次。
 

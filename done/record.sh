@@ -3,7 +3,11 @@
 if [ -z "$CI_RULES_RECORD" ]; then
   exit 0
 fi
-tree=$(git -C "$GITHUB_WORKSPACE" -c safe.directory='*' rev-parse --verify --quiet 'HEAD^{tree}')
+checkout=(git -C "$GITHUB_WORKSPACE" -c safe.directory='*')
+tree=$("${checkout[@]}" rev-parse --verify --quiet 'HEAD^{tree}')
+if ! "${checkout[@]}" diff --quiet HEAD -- 2>/dev/null; then
+  tree=""
+fi
 case "$CI_RULES_RECORD" in
   "ci-rules-passed-${tree:-none}-"*) ;;
   *)
