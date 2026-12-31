@@ -11,7 +11,7 @@ Reusable CI workflows and generic test orchestration rules.
 | Draft PR | 不跑 |
 | PR → `main` | 全部測試 |
 | PR → `next` | v1 全部測試（尚無 selector，見下方） |
-| push 到 `main`／`next`（合併後） | 全部測試，不因 PR 測過而省略 |
+| push 到 `main`／`next`（合併後） | 全部測試；用 `check` 時，內容和已通過的那次完全相同就不重跑 |
 | 其他事件或其他 base | 全部測試 |
 | `pull_request_target`、`workflow_run` 等特權觸發 | 拒絕執行 |
 
@@ -23,7 +23,35 @@ Reusable CI workflows and generic test orchestration rules.
 - 修改樣式時會逐檔比對：原本列入的測試檔若變成沒有項目涵蓋、涵蓋的項目變少、不再必跑，或不再由樣式帶入指令，就直接失敗並列出檔名，連同檔案一起刪除或改名也一樣。拆分項目而沒有漏檔則可以。
 - 分組只由提交內容決定，同樣內容必得同樣分組；不查先前的執行，也不留歷史紀錄。
 
-## 使用方式
+## 最省的接法：`check`＋`done`
+
+保留自己的測試指令，只多兩步，範例在 [`examples/once.yml`](examples/once.yml)：
+
+- `check`：套用上表規則，並查「這份內容是不是已經在這個 workflow 完整通過過」。是的話 `run` 輸出 `false`，後面的測試步驟全部略過。
+- `done`：放最後一步，測試全過才留下紀錄（空檔案，保留 7 天）。
+
+只有同時符合這些才算測過，其餘一律重跑：
+
+- git tree 完全相同，所以 workflow、測試和程式一個字都沒變；
+- 同一個 repo、同一個 workflow，由 PR 或 push 觸發；fork 不算；
+- GitHub 顯示那一次整輪已結束且成功；
+- 這次是第一次執行。手動按重跑、手動觸發、排程，都會真的跑。
+
+查不到、沒權限、回覆異常也都照跑，不會因此變紅。需要 `actions: read` 與 `contents: read`；token 只交給 `check` 這一步。
+
+注意：
+
+- 條件要寫 `!= 'false'`，不要寫 `== 'true'`，這樣沒有答案時仍會測。
+- 多個 job 時，用一個 `ubuntu-slim` job 跑 `check`，其他 job 寫 `needs: check` 加 `if: ${{ !cancelled() && needs.check.outputs.run != 'false' }}`；`done` 整個 workflow 只放一次，放在最後的 job。
+- 只在 push 才跑的 job（例如部署）不要接這個條件，因為 PR 那次沒跑過它。
+- 只跑了一部分測試時（例如只改文件），不要呼叫 `done`。
+- 結果會隨日期或外部服務改變的檢查，請另外用排程跑，不要靠合併後那次。
+
+### 用哪種機器
+
+GitHub 每個 job 不滿一分鐘也算一分鐘。整個 job 很短（約一分鐘內）的檢查、提醒和同步，用 `ubuntu-slim`，單價是一般 Linux 的三分之一；它只有一核、最長 15 分鐘，重的測試仍用 `ubuntu-24.04`。能放在同一個 job 的短檢查就不要拆開。
+
+## 使用共用 workflow
 
 1. 複製 [`examples/ci.yml`](examples/ci.yml) 到 `.github/workflows/ci.yml`。
 2. 依 [`examples/test-rules.json`](examples/test-rules.json) 建立 `.github/test-rules.json`（路徑固定）。
@@ -35,7 +63,7 @@ PR 若從 `next` 改指向 `main`，需要新推送或重開 PR 才會產生 `ga
 
 ### Workflow 介面
 
-所有 job 都只需要 `contents: read`，不接受 secrets，也不把 token 傳給規則或測試。
+`test-rules.yml` 的所有 job 都只需要 `contents: read`，不接受 secrets，也不把 token 傳給規則或測試，也不查先前的執行：合併後一律重跑。
 
 | 輸入 | 預設 | 說明 |
 | --- | --- | --- |

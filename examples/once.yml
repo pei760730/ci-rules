@@ -1,0 +1,38 @@
+# For a repository that keeps its own test commands. Pin both actions to the same full commit id.
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    if: github.event.pull_request.draft != true
+    # ubuntu-slim costs a third; use it when the whole job is short, else ubuntu-24.04.
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - id: check
+        uses: pei760730/ci-rules/check@v1
+      # Every test step carries this condition. Written with != so that an odd answer still tests.
+      - if: steps.check.outputs.run != 'false'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: steps.check.outputs.run != 'false'
+        run: python3 -m unittest discover -s tests
+      # Last step: reached only when everything above passed.
+      - uses: pei760730/ci-rules/done@v1
+        with:
+          record: ${{ steps.check.outputs.record }}

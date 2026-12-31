@@ -6,7 +6,10 @@ from tests.support import ROOT
 
 import manifest
 
-WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml")) + [ROOT / "examples/ci.yml"]
+WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml")) + [
+    ROOT / "examples/ci.yml", ROOT / "examples/once.yml",
+]
+ACTIONS = [ROOT / "check/action.yml", ROOT / "done/action.yml"]
 SHARED = (ROOT / ".github/workflows/test-rules.yml").read_text()
 
 
@@ -40,14 +43,18 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("${{", line)
                 self.assertNotIn(line, ("|", ">", "|-", ">-"))
 
-    def test_contents_read_is_the_only_permission_and_no_token_is_passed(self):
+    def test_shared_workflow_needs_only_contents_read_and_no_workflow_passes_a_token(self):
         jobs = split_jobs()
         for name in ("plan", "tests", "gate"):
             self.assertRegex(jobs[name], r"    permissions:\n      contents: read\n    [a-z]")
         for path in WORKFLOWS:
             text = path.read_text()
             self.assertNotIn("github.token", text)
-            self.assertEqual(set(re.findall(r"(?m)^ +([a-z-]+): (?:read|write)\b", text)), {"contents"})
+            allowed = {"contents"}
+            if re.search(r"(?m)uses: \S*/check(?:@|$)", text):
+                allowed.add("actions")  # Looking up an earlier run; only jobs that ask for it.
+            self.assertEqual(set(re.findall(r"(?m)^ +([a-z-]+): (?:read|write)\b", text)), allowed)
+        self.assertNotIn("actions: read", SHARED)
 
     def test_drafts_are_skipped_and_gate_always_reports(self):
         self.assertEqual(SHARED.count("github.event.pull_request.draft != true"), 2)
@@ -94,8 +101,23 @@ class Workflows(unittest.TestCase):
 
     def test_callers_listen_for_ready_for_review(self):
         for path in WORKFLOWS:
-            if path.name == "ci.yml":
+            if path.name != "test-rules.yml":
                 self.assertIn("ready_for_review", path.read_text())
+
+    def test_actions_keep_expressions_out_of_the_shell_and_the_token_out_of_everything_else(self):
+        check, done = (path.read_text() for path in ACTIONS)
+        for text in (check, done):
+            for line in re.findall(r"(?m)^\s*(?:- )?run: (.*)$", text):
+                self.assertNotIn("${{", line)
+                self.assertNotIn(line, ("|", ">", "|-", ">-"))
+            self.assertNotRegex(text, r"secrets\b")
+        self.assertEqual(check.count("inputs.token"), 1)
+        self.assertNotIn("token", done)
+        self.assertNotIn("uses:", check)
+        self.assertRegex(done, r"uses: actions/upload-artifact@[0-9a-f]{40} #")
+        # An unknown answer must still test, so callers compare with 'false' and never with 'true'.
+        for path in WORKFLOWS:
+            self.assertNotRegex(path.read_text(), r"outputs\.run ==")
 
     def test_example_and_own_manifest_are_valid(self):
         manifest.parse((ROOT / "examples/test-rules.json").read_bytes())
