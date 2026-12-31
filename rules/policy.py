@@ -25,7 +25,7 @@ def decide(event_name, event):
             return "select", "pr_to_next"
         return "full", "pr_to_main" if base == FULL_BRANCH else "unknown_base"
     if event_name == "push":
-        return "full", "push"  # Merged content is always retested; no earlier result is accepted instead.
+        return "full", "push"  # Whether the same content already passed is decided in once.py.
     return "full", "other_event"
 
 

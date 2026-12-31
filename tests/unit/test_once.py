@@ -1,7 +1,16 @@
 import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
 
-from tests.support import ROOT  # noqa: F401 - puts rules/ on the path
+from tests.support import GIT_ENV, ROOT, Repo
 
 import once
 from common import RulesError
@@ -15,7 +24,7 @@ PUSH = {"repository": {"id": 1, "default_branch": "main"}, "before": "c" * 40}
 NAME = once.record_name(TREE, PATH)
 RUN = {
     "id": 5, "status": "completed", "conclusion": "success", "event": "pull_request", "path": PATH,
-    "repository": {"id": 1}, "head_repository": {"id": 1},
+    "repository": {"id": 1}, "head_repository": {"id": 1}, "actor": {"login": "someone"},
 }
 
 
@@ -48,7 +57,9 @@ class Once(unittest.TestCase):
 
     def test_same_content_that_passed_is_not_tested_again(self):
         for event_name, event in (("push", PUSH), ("pull_request", pull())):
-            result = self.decide(event_name=event_name, event=event)
+            api = Api()
+            result = self.decide(api, event_name=event_name, event=event)
+            self.assertEqual(api.calls, list(api.answers))
             self.assertEqual((result["run"], result["record"]), ("false", ""))
             self.assertIn("same_content_passed_in_run_5", result["reason"])
 
@@ -57,7 +68,7 @@ class Once(unittest.TestCase):
             {"status": "in_progress"}, {"conclusion": "failure"}, {"conclusion": "skipped"}, {"conclusion": None},
             {"event": "pull_request_target"}, {"event": "workflow_dispatch"}, {"event": "schedule"},
             {"path": ".github/workflows/other.yml"}, {"head_repository": {"id": 2}}, {"head_repository": None},
-            {"repository": {"id": 2}}, {"id": 9},
+            {"repository": {"id": 2}}, {"id": 9}, {"actor": {"login": "dependabot[bot]"}},
         ]
         for change in changes:
             with self.subTest(change=change):
@@ -119,3 +130,53 @@ class Once(unittest.TestCase):
     def test_token_is_only_sent_over_https(self):
         with self.assertRaises(ValueError):
             once.api("x", {**ENV, "GITHUB_API_URL": "http://example.invalid"})
+
+    def test_a_redirect_is_never_followed(self):
+        request = urllib.request.Request("https://example.invalid", headers={"Authorization": "Bearer t"})
+        self.assertIsNone(once._NoRedirect().redirect_request(request, None, 302, "", {}, "https://other.invalid"))
+        with mock.patch.object(urllib.request, "build_opener", side_effect=urllib.error.URLError("x")) as opener:
+            with self.assertRaises(urllib.error.URLError):
+                once.api("x", {**ENV, "GITHUB_API_URL": "https://example.invalid"})
+        opener.assert_called_once_with(once._NoRedirect)
+
+    def test_the_command_writes_every_output_and_survives_an_unreachable_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            files = {key: str(Path(folder) / key) for key in ("GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+            for event, code, output in (
+                (PUSH, 0, "run=true\nintent=full\nrecord=\n"), (pull(draft=True), 1, ""),
+            ):
+                Path(files["GITHUB_EVENT_PATH"]).write_text(json.dumps(event))
+                Path(files["GITHUB_OUTPUT"]).write_text("")
+                name = "pull_request" if "pull_request" in event else "push"
+                env = {**ENV, **files, "GITHUB_EVENT_NAME": name, "GITHUB_API_URL": "https://127.0.0.1:1"}
+                done = subprocess.run(
+                    [sys.executable, "-I", str(ROOT / "check/../rules/once.py")], env=env, capture_output=True, check=False)
+                self.assertEqual(done.returncode, code)
+                self.assertEqual(Path(files["GITHUB_OUTPUT"]).read_text(), output)
+
+
+class Done(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.repo = Repo(self.root / "work")
+        self.repo.commit({"a": "1"})
+
+    def record(self, name, workspace=None):
+        output = self.root / "output"
+        output.write_text("")
+        subprocess.run(["bash", str(ROOT / "done/record.sh")], check=True, capture_output=True, env={
+            **GIT_ENV, "PATH": os.environ["PATH"], "CI_RULES_RECORD": name, "GITHUB_OUTPUT": str(output),
+            "GITHUB_WORKSPACE": str(workspace or self.repo.path), "RUNNER_TEMP": str(self.root),
+        })
+        return output.read_text()
+
+    def test_record_only_for_the_content_that_was_checked_out(self):
+        name = once.record_name(self.repo.git("rev-parse", "HEAD^{tree}"), PATH)
+        self.assertEqual(self.record(name), f"file={self.root}/ci-rules-passed.txt\n")
+        self.assertEqual(self.record(""), "")
+        self.assertEqual(self.record(NAME), "")
+        self.assertEqual(self.record(name, self.root / "missing"), "")
+        self.repo.commit({"a": "2"})
+        self.assertEqual(self.record(name), "")

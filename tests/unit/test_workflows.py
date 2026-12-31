@@ -114,6 +114,8 @@ class Workflows(unittest.TestCase):
         self.assertEqual(check.count("inputs.token"), 1)
         self.assertNotIn("token", done)
         self.assertNotIn("uses:", check)
+        # Losing the record costs one more run; it must not fail a run whose tests passed.
+        self.assertRegex(done, r"continue-on-error: true\n +uses: actions/upload-artifact@")
         self.assertRegex(done, r"uses: actions/upload-artifact@[0-9a-f]{40} #")
         # An unknown answer must still test, so callers compare with 'false' and never with 'true'.
         for path in WORKFLOWS:

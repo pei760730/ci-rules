@@ -18,6 +18,7 @@ from common import SCHEMA, SHA_RE, RulesError, digest, parse_json  # noqa: E402
 
 REUSABLE_EVENTS = {"push", "pull_request"}
 MAX_CANDIDATES = 5
+WITHOUT_SECRETS = "dependabot[bot]"  # Its runs get no Actions secrets, so tests needing them may skip themselves.
 MAX_ANSWER_BYTES = 4 * 1024 * 1024
 
 
@@ -58,7 +59,7 @@ def is_proof(run, path, repository_id, current_run):
     return (
         run["status"] == "completed" and run["conclusion"] == "success"
         and run["event"] in REUSABLE_EVENTS and run["path"].split("@", 1)[0] == path
-        and type(repository_id) is int
+        and run["actor"]["login"] != WITHOUT_SECRETS and type(repository_id) is int
         and run["repository"]["id"] == repository_id and run["head_repository"]["id"] == repository_id
         and str(run["id"]) != current_run
     )

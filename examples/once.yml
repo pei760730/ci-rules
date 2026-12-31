@@ -1,4 +1,4 @@
-# For a repository that keeps its own test commands. Pin both actions to the same full commit id.
+# For a repository that keeps its own test commands. Replace COMMIT with the same full commit id twice.
 name: ci
 
 on:
@@ -24,7 +24,7 @@ jobs:
       contents: read
     steps:
       - id: check
-        uses: pei760730/ci-rules/check@v1
+        uses: pei760730/ci-rules/check@COMMIT
       # Every test step carries this condition. Written with != so that an odd answer still tests.
       - if: steps.check.outputs.run != 'false'
         uses: actions/checkout@v7
@@ -33,6 +33,6 @@ jobs:
       - if: steps.check.outputs.run != 'false'
         run: python3 -m unittest discover -s tests
       # Last step: reached only when everything above passed.
-      - uses: pei760730/ci-rules/done@v1
+      - uses: pei760730/ci-rules/done@COMMIT
         with:
           record: ${{ steps.check.outputs.record }}
