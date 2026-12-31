@@ -1,0 +1,24 @@
+name: ci-rules done
+description: Leave the record that this content passed in full. Use it as the last step, once per workflow.
+inputs:
+  record:
+    description: The record output of the check action.
+    required: true
+runs:
+  using: composite
+  steps:
+    # A missing record only means one more test run later, so nothing here may turn a passing run red.
+    - id: record
+      shell: bash
+      env:
+        CI_RULES_RECORD: ${{ inputs.record }}
+      run: bash "$GITHUB_ACTION_PATH/record.sh"
+    - if: steps.record.outputs.file != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.record }}
+        path: ${{ steps.record.outputs.file }}
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 7

@@ -1,0 +1,24 @@
+name: ci-rules check
+description: Apply the shared policy and tell whether this exact content still has to be tested.
+inputs:
+  token:
+    description: Read-only job token. Needs actions read and contents read; without them everything is tested.
+    default: ${{ github.token }}
+outputs:
+  run:
+    description: '"false" only when the same content already passed this workflow in full; otherwise "true".'
+    value: ${{ steps.check.outputs.run }}
+  intent:
+    description: full, or select when a cheaper run is allowed.
+    value: ${{ steps.check.outputs.intent }}
+  record:
+    description: Pass this to the done action after every test passed. Empty when nothing may be recorded.
+    value: ${{ steps.check.outputs.record }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        CI_RULES_TOKEN: ${{ inputs.token }}
+      run: /usr/bin/python3 -I "$GITHUB_ACTION_PATH/../rules/once.py"

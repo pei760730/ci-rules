@@ -38,3 +38,23 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -t . -v
+
+  # The two actions other repositories call directly, on the small runner they recommend for short jobs.
+  once:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        uses: ./check
+      - if: steps.check.outputs.run != 'false'
+        run: python3 -m unittest tests.unit.test_once -v
+      - uses: ./done
+        with:
+          record: ${{ steps.check.outputs.record }}
